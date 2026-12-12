@@ -1,0 +1,273 @@
+export interface MiniAppProfile {
+  tg_id: number;
+  username: string | null;
+  first_name: string;
+  xp: number;
+  streak_days: number;
+  answered_count: number;
+  correct_count: number;
+  accuracy_pct: number;
+  cefr: string;
+  ielts_band: string;
+  rank_badge: string;
+  rank_pos: number;
+  total_users: number;
+  pending_errors: number;
+  srs_mastered: number;
+  topic_radar: Array<{
+    topic_label: string;
+    total_cnt: number;
+    correct_cnt: number;
+    pct: number;
+  }>;
+}
+
+export interface BotUnitItem {
+  id: number;
+  category_id: number;
+  unit_number: number;
+  title: string;
+  is_free: number;
+  q_count: number;
+}
+
+export interface BotCategoryItem {
+  id: number;
+  slug: string;
+  title: string;
+  description: string;
+  q_count: number;
+  units: BotUnitItem[];
+}
+
+export interface CustomQuizItem {
+  id: number;
+  owner_tg_id: number;
+  title: string;
+  question_count: number;
+  created_at?: string;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  tg_id: number;
+  first_name: string;
+  username: string | null;
+  xp: number;
+  streak_days: number;
+  accuracy_pct: number;
+  ielts_band: string;
+  cefr: string;
+  rank_badge: string;
+  is_me: boolean;
+}
+
+export interface BootstrapPayload {
+  actor: {
+    is_telegram: boolean;
+    bot_username: string;
+    brand_title: string;
+  };
+  profile: MiniAppProfile;
+  categories: BotCategoryItem[];
+  custom_quizzes: CustomQuizItem[];
+  leaderboard: LeaderboardEntry[];
+  stats: {
+    cards_total: number;
+    srs_total: number;
+    total_questions: number;
+  };
+}
+
+export interface QuizQuestionItem {
+  id?: number;
+  prompt: string;
+  options: string[];
+  correct_index: number;
+  explanation?: string;
+  topic_label?: string;
+  wrong_count?: number;
+}
+
+export interface QuizSessionPayload {
+  mode: string;
+  source_id: number | null;
+  title: string;
+  questions: QuizQuestionItem[];
+}
+
+export interface EnglishCardItem {
+  id: number;
+  kind: string;
+  term_en: string;
+  short_uz: string;
+  explanation_uz: string;
+  example_en?: string;
+}
+
+export interface SrsWordItem {
+  id: number;
+  word: string;
+  ipa: string;
+  part_of_speech: string;
+  translation_uz: string;
+  definition_en: string;
+  example_en: string;
+  example_uz: string;
+  unit_title: string;
+  mastery_level: number;
+  next_review_at: number;
+}
+
+export interface DictionaryLookupResponse {
+  lookup: {
+    found: boolean;
+    word: string;
+    ipa?: string;
+    meanings?: Array<{ pos: string; definition: string; example?: string }>;
+  };
+  cards: EnglishCardItem[];
+  audio_url: string;
+}
+
+declare global {
+  interface Window {
+    Telegram?: {
+      WebApp?: {
+        initData?: string;
+        ready?: () => void;
+        expand?: () => void;
+        colorScheme?: "light" | "dark";
+        HapticFeedback?: {
+          impactOccurred?: (style: "light" | "medium" | "heavy") => void;
+          notificationOccurred?: (type: "error" | "success" | "warning") => void;
+          selectionChanged?: () => void;
+        };
+      };
+    };
+  }
+}
+
+export function getTelegramInitData(): string {
+  return window.Telegram?.WebApp?.initData || "";
+}
+
+export function triggerHaptic(type: "light" | "medium" | "success" | "error") {
+  const hf = window.Telegram?.WebApp?.HapticFeedback;
+  if (!hf) return;
+  try {
+    if (type === "success" || type === "error") {
+      hf.notificationOccurred?.(type);
+    } else {
+      hf.impactOccurred?.(type);
+    }
+  } catch {
+    // Ignore unsupported Telegram WebApp clients
+  }
+}
+
+async function miniRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers || {});
+  headers.set("ngrok-skip-browser-warning", "1");
+  const initData = getTelegramInitData();
+  if (initData) {
+    headers.set("X-Telegram-Init-Data", initData);
+  }
+  if (!(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const res = await fetch(path, { ...init, headers });
+  if (!res.ok) {
+    let msg = `So'rovda xatolik (${res.status})`;
+    try {
+      const err = await res.json();
+      if (err?.detail) msg = String(err.detail);
+    } catch {
+      // Fallback status message
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const miniappApi = {
+  bootstrap: () => miniRequest<BootstrapPayload>("/api/miniapp/bootstrap"),
+  startQuiz: (mode: string, sourceId?: number) => {
+    const qs = new URLSearchParams({ mode });
+    if (sourceId !== undefined) qs.set("source_id", String(sourceId));
+    return miniRequest<QuizSessionPayload>(`/api/miniapp/quiz?${qs.toString()}`);
+  },
+  submitAnswer: (body: {
+    prompt: string;
+    options: string[];
+    correct_index: number;
+    chosen_option: number;
+    explanation?: string;
+    topic_label?: string;
+  }) =>
+    miniRequest<{
+      is_correct: boolean;
+      xp_gain: number;
+      correct_index: number;
+      explanation: string;
+      profile: MiniAppProfile;
+    }>("/api/miniapp/quiz/answer", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getErrors: () => miniRequest<{ items: QuizQuestionItem[] }>("/api/miniapp/errors"),
+  clearErrors: () =>
+    miniRequest<{ cleared: number; profile: MiniAppProfile }>("/api/miniapp/errors/clear", {
+      method: "POST",
+    }),
+  getCards: (kind = "all", q = "") => {
+    const qs = new URLSearchParams({ kind });
+    if (q.trim()) qs.set("q", q.trim());
+    return miniRequest<{ cards: EnglishCardItem[]; srs_words: SrsWordItem[] }>(
+      `/api/miniapp/cards?${qs.toString()}`
+    );
+  },
+  reviewSrs: (wordId: number, remembered: boolean) =>
+    miniRequest<{
+      review: { mastery_level: number; xp: number };
+      profile: MiniAppProfile;
+      srs_words: SrsWordItem[];
+    }>("/api/miniapp/srs/review", {
+      method: "POST",
+      body: JSON.stringify({ word_id: wordId, remembered }),
+    }),
+  lookupDictionary: (word: string) =>
+    miniRequest<DictionaryLookupResponse>(
+      `/api/miniapp/dictionary?word=${encodeURIComponent(word.trim())}`
+    ),
+  createCustomFromText: (title: string, rawText: string) =>
+    miniRequest<{
+      quiz_id: number;
+      title: string;
+      question_count: number;
+      custom_quizzes: CustomQuizItem[];
+    }>("/api/miniapp/custom-quizzes/parse-text", {
+      method: "POST",
+      body: JSON.stringify({ title, raw_text: rawText }),
+    }),
+  uploadCustomFile: (file: File, title: string) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("title", title);
+    return miniRequest<{
+      quiz_id: number;
+      title: string;
+      question_count: number;
+      custom_quizzes: CustomQuizItem[];
+    }>("/api/miniapp/custom-quizzes/upload", {
+      method: "POST",
+      body: fd,
+    });
+  },
+  deleteCustomQuiz: (quizId: number) =>
+    miniRequest<{ deleted: boolean; custom_quizzes: CustomQuizItem[] }>(
+      `/api/miniapp/custom-quizzes/${quizId}`,
+      { method: "DELETE" }
+    ),
+};

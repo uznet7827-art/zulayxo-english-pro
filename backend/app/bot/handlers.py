@@ -1,0 +1,1419 @@
+from __future__ import annotations
+
+import asyncio
+import html
+import io
+import logging
+import secrets
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    BotCommand,
+    BufferedInputFile,
+    CallbackQuery,
+    FSInputFile,
+    MenuButtonCommands,
+    MenuButtonWebApp,
+    Message,
+    PollAnswer,
+    WebAppInfo,
+)
+
+from . import db, keyboards, pdf_gen, quiz_parser, vocab_service
+from .config import BotSettings, get_bot_settings
+
+logger = logging.getLogger("linguapeak.bot")
+router = Router()
+
+BRAND_DISPLAY_NAME = "Zulayxo English Pro"
+
+MOTIVATIONS = [
+    "\"Har kuni 10 ta Cambridge C1 savoli va 5 ta yangi ibora — 30 kunda nutq va imtihon darajangizni sezilarli oshiradi.\"",
+    "\"Haqiqiy ravonlik qoidalarni yodlashda emas, tabiiy kollokatsiyalar va kontekstda ko‘ra bilishdadir.\"",
+    "\"Xato qilishdan cho‘chimang: har bir xato Xato Laboratoriyasida keyingi yutuqqa aylanadi.\"",
+    "\"Britaniya talaffuzini tinglab, darhol misol gap bilan takrorlash lug‘atni xotirada 3 baravar uzoq saqlaydi.\"",
+]
+
+
+class QuizCreateState(StatesGroup):
+    waiting_input = State()
+    waiting_title = State()
+
+
+class CardSearchState(StatesGroup):
+    waiting_query = State()
+
+
+class VocabLookupState(StatesGroup):
+    waiting_word = State()
+
+
+class AdminBroadcastState(StatesGroup):
+    waiting_text = State()
+
+
+_ACTIVE_QUIZ_STOPS: dict[int, asyncio.Event] = {}
+_ACTIVE_POLL_WAITS: dict[str, tuple[asyncio.Event, dict[str, Any]]] = {}
+
+
+def _bar(pct: int, width: int = 10) -> str:
+    filled = max(0, min(width, round(pct * width / 100)))
+    return "█" * filled + "░" * (width - filled)
+
+
+def _card_progress_dots(current: int, total: int, correct: int) -> str:
+    done = min(total, current)
+    blocks = "🟩" * min(correct, done) + "🟧" * max(0, done - correct) + "⬜" * max(0, min(10, total) - min(10, done))
+    return blocks[:10]
+
+
+def _welcome_text(user: dict[str, Any]) -> str:
+    name = html.escape(user.get("first_name") or "Learner")
+    badge = db.get_player_rank_badge(int(user["xp"]))
+    return (
+        f"✨ <b>{BRAND_DISPLAY_NAME} — {name}</b>\n\n"
+        f"🔥 Streak: <b>{user['streak_days']} kun</b>  ·  "
+        f"⚡ XP: <b>{user['xp']}</b>  ·  "
+        f"<b>{html.escape(badge)}</b>\n\n"
+        "Xalqaro ingliz tili (<b>CEFR B2–C1 &amp; IELTS</b>) bo‘yicha shaxsiy mashg‘ulot studiyangiz:\n\n"
+        "▸ <b>💬 Native Idioms &amp; Phrasal Verbs</b> — British Council va jonli C1 iboralari\n"
+        "▸ <b>📝 Error Spotting &amp; Transformations</b> — imtihon tuzoqlari va Cambridge C1 mashqlar\n"
+        "▸ <b>⚖️ Confusable Words &amp; Academic Style</b> — Affect/Effect, Lay/Lie, Hedging\n"
+        "▸ <b>🎙 Neyral MP3 Talaffuz &amp; SRS</b> — britancha ovozli lug‘at va bilim radari\n\n"
+        "Pastdagi studiya menyusidan boshlang 👇"
+    )
+
+
+async def _safe_edit(cb: CallbackQuery, text: str, reply_markup=None) -> None:
+    if not cb.message:
+        return
+    with suppress(TelegramBadRequest):
+        await cb.message.edit_text(text, reply_markup=reply_markup, parse_mode="HTML")
+
+
+async def _safe_answer(cb: CallbackQuery, text: str | None = None, show_alert: bool = False) -> None:
+    with suppress(TelegramBadRequest):
+        await cb.answer(text, show_alert=show_alert)
+
+
+async def _ensure_user(msg_or_cb: Message | CallbackQuery, referred_by: int | None = None) -> tuple[dict[str, Any], int | None]:
+    from_user = msg_or_cb.from_user
+    if not from_user:
+        raise ValueError("Missing from_user")
+    return db.upsert_tg_user(
+        from_user.id,
+        from_user.username,
+        from_user.first_name,
+        referred_by=referred_by,
+    )
+
+
+def _resolve_question_set(
+    kind: str,
+    source_id: int,
+    chunk_str: str,
+    user_id: int,
+) -> tuple[str, str, list[dict[str, Any]]]:
+    if kind == "smart":
+        label, all_qs = db.get_smart_adaptive_questions(user_id, limit=10)
+        return label, "menu:cats", all_qs
+    if kind == "diag20":
+        return "CEFR & IELTS Diagnostika (20 savol)", "menu:cats", db.get_diagnostic_20_questions()
+    if kind == "daily10":
+        return "Kunlik 10 savol Sprint", "menu:cats", db.get_daily_10_questions()
+    if kind == "marathon50":
+        return "C1 & IELTS Grand Marathon (50 savol)", "menu:cats", db.get_marathon_50_questions()
+    if kind == "errors":
+        return "Xato Laboratoriyasi (Zaif savollar)", "menu:errors", db.list_error_notebook(user_id, limit=20)
+    if kind == "bot":
+        unit = db.get_bot_unit(source_id)
+        all_qs = db.get_bot_unit_questions(source_id)
+        title = unit["title"] if unit else "Quiz"
+        back_cb = f"cat:{unit['category_id']}" if unit else "menu:cats"
+    elif kind == "custom":
+        qz, all_qs = db.get_custom_quiz_with_questions(source_id)
+        title = qz["title"] if qz else "Shaxsiy Quiz"
+        back_cb = "menu:my_quizzes"
+    else:
+        return "Quiz", "menu:cats", []
+
+    if not all_qs or chunk_str == "all":
+        return title, back_cb, all_qs
+    idx = int(chunk_str)
+    start = idx * 10
+    return f"{title} · {idx + 1}-qism", back_cb, all_qs[start : start + 10]
+
+
+# --- Interactive Card Studio Renderers ---
+
+
+def _render_question_card(sess: dict[str, Any], q_idx: int) -> tuple[str, Any]:
+    questions = sess["questions"]
+    total = len(questions)
+    q = questions[q_idx]
+    dots = _card_progress_dots(sess["answered_cnt"], min(10, total), sess["correct_cnt"])
+    topic = html.escape((q.get("topic_label") or sess["title"])[:42])
+    text = (
+        f"🃏 <b>{html.escape(sess['title'])}</b>\n"
+        f"{dots}  <b>{q_idx + 1}/{total}</b>  ·  ⚡ +{sess['xp_earned']} XP\n"
+        f"<i>🏷 {topic}</i>\n\n"
+        f"<b>{q_idx + 1}. {html.escape(q['prompt'])}</b>"
+    )
+    return text, keyboards.inline_question_keyboard(sess["session_id"], q_idx, q["options"])
+
+
+def _render_feedback_card(res: dict[str, Any], session_id: str) -> tuple[str, Any]:
+    q = res["question"]
+    letters = ["A", "B", "C", "D"]
+    c_idx = res["correct_idx"]
+    c_letter = letters[c_idx] if c_idx < len(letters) else str(c_idx + 1)
+    c_text = html.escape(q["options"][c_idx]) if c_idx < len(q["options"]) else ""
+
+    status_line = (
+        f"✅ <b>To‘g‘ri! (+{res['xp_gain']} XP)</b>"
+        if res["is_correct"]
+        else f"❌ <b>Xato!</b>  To‘g‘ri javob: <b>{c_letter}) {c_text}</b>  <i>(+{res['xp_gain']} XP)</i>"
+    )
+    expl = html.escape(q.get("explanation") or "Ushbu savol Xato Laboratoriyasida kuzatilmoqda.")
+    dots = _card_progress_dots(res["answered_cnt"], min(10, res["total"]), res["correct_cnt"])
+
+    text = (
+        f"🃏 <b>{html.escape(res['title'])}</b>\n"
+        f"{dots}  <b>{res['answered_cnt']}/{res['total']}</b>  ·  🎯 {res['correct_cnt']} to‘g‘ri\n\n"
+        f"{status_line}\n\n"
+        f"💡 <b>Tahlil:</b> {expl}"
+    )
+    return text, keyboards.inline_feedback_keyboard(
+        session_id, res["next_idx"], res["has_next"], res["total"]
+    )
+
+
+def _render_summary_text(
+    title: str,
+    answered: int,
+    correct: int,
+    xp_gain: int,
+    wrong_topics: list[str],
+    user_id: int,
+    label: str = "🏁 Mashq yakunlandi!",
+) -> tuple[str, int]:
+    cefr, pct, ielts_band = db.estimate_cefr_and_ielts(correct, answered)
+    err_total = db.count_pending_errors(user_id)
+    weak_line = ""
+    if wrong_topics:
+        uniq = list(dict.fromkeys(wrong_topics))[:3]
+        weak_line = "\n⚠️ <b>Mustahkamlash kerak:</b> " + ", ".join(html.escape(t) for t in uniq)
+
+    diag_block = (
+        f"\n🎓 <b>CEFR daraja taxmini:</b> {html.escape(cefr)}\n"
+        f"📊 <b>IELTS ko‘rsatkich taxmini:</b> {html.escape(ielts_band)}"
+        if answered > 0
+        else ""
+    )
+    txt = (
+        f"<b>{label}</b>\n\n"
+        f"📘 <b>{html.escape(title)}</b>\n"
+        f"🎯 Natija: <b>{correct}/{answered}</b> ({pct}%)\n"
+        f"✨ Jamg‘arildi: <b>+{xp_gain} XP</b>"
+        f"{diag_block}"
+        f"{weak_line}\n"
+        f"🧠 Xato laboratoriyasida: <b>{err_total} ta savol</b>"
+    )
+    return txt, err_total
+
+
+# --- 30s Live Poll Runner ---
+
+
+async def _launch_poll_sequence(
+    bot: Bot,
+    chat_id: int,
+    user_id: int,
+    chat_type: str,
+    title: str,
+    questions: list[dict[str, Any]],
+    quiz_kind: str,
+    source_id: int,
+    replay_cb: str,
+    back_cb: str,
+) -> None:
+    prev_stop = _ACTIVE_QUIZ_STOPS.get(chat_id)
+    if prev_stop:
+        prev_stop.set()
+
+    stop_event = asyncio.Event()
+    _ACTIVE_QUIZ_STOPS[chat_id] = stop_event
+
+    total = len(questions)
+    ctrl_msg = await bot.send_message(
+        chat_id,
+        f"⏱ <b>30s Poll Arena: {html.escape(title)}</b>\n<i>{total} ta savol</i>",
+        reply_markup=keyboards.poll_stop_keyboard(chat_id),
+        parse_mode="HTML",
+    )
+
+    stats_tracker: dict[str, Any] = {"answered": 0, "correct": 0, "xp": 0, "wrong_topics": []}
+    try:
+        for idx, q in enumerate(questions, 1):
+            if stop_event.is_set():
+                break
+
+            prompt = f"[{idx}/{total}] {q['prompt']}"[:298]
+            options = [str(o)[:98] for o in q["options"][:4]]
+            correct_idx = int(q["correct_index"])
+            if correct_idx >= len(options):
+                correct_idx = 0
+            expl = (q.get("explanation") or "")[:198] or None
+            topic_label = q.get("topic_label") or title[:50]
+
+            poll_msg = await bot.send_poll(
+                chat_id=chat_id,
+                question=prompt,
+                options=options,
+                type="quiz",
+                correct_option_id=correct_idx,
+                explanation=expl,
+                is_anonymous=False,
+                open_period=30,
+            )
+
+            poll_id = poll_msg.poll.id
+            db.record_poll_dispatch(
+                poll_id=poll_id,
+                tg_id=chat_id,
+                quiz_kind=quiz_kind,
+                source_id=source_id,
+                correct_index=correct_idx,
+                prompt=q["prompt"],
+                options=options,
+                explanation=q.get("explanation") or "",
+                topic_label=topic_label,
+            )
+
+            answered_ev = asyncio.Event()
+            _ACTIVE_POLL_WAITS[poll_id] = (answered_ev, stats_tracker)
+            wait_timeout = 31.0 if chat_type == "private" else 22.0
+            stop_task = asyncio.create_task(stop_event.wait())
+            ans_task = asyncio.create_task(answered_ev.wait())
+            try:
+                done, pending = await asyncio.wait(
+                    {stop_task, ans_task},
+                    timeout=wait_timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for p in pending:
+                    p.cancel()
+                if stop_event.is_set():
+                    break
+                if ans_task in done and idx < total:
+                    await asyncio.sleep(1.0)
+            finally:
+                _ACTIVE_POLL_WAITS.pop(poll_id, None)
+
+        with suppress(TelegramBadRequest):
+            await bot.edit_message_reply_markup(chat_id=chat_id, message_id=ctrl_msg.message_id, reply_markup=None)
+
+        summary_txt, err_total = _render_summary_text(
+            title=title,
+            answered=int(stats_tracker["answered"]),
+            correct=int(stats_tracker["correct"]),
+            xp_gain=int(stats_tracker["xp"]),
+            wrong_topics=stats_tracker["wrong_topics"],
+            user_id=user_id,
+            label="⏹ Poll to‘xtatildi" if stop_event.is_set() else "🏁 Poll Arena yakunlandi!",
+        )
+        await bot.send_message(
+            chat_id,
+            summary_txt,
+            reply_markup=keyboards.post_quiz_keyboard(replay_cb, back_cb, err_total),
+            parse_mode="HTML",
+        )
+    except Exception:
+        logger.exception("Poll Arena error in chat %s", chat_id)
+    finally:
+        if _ACTIVE_QUIZ_STOPS.get(chat_id) is stop_event:
+            _ACTIVE_QUIZ_STOPS.pop(chat_id, None)
+
+
+# --- Top-Level Navigation Commands & Reply Buttons ---
+
+
+@router.message(CommandStart())
+async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
+    await state.clear()
+    ref_id: int | None = None
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) > 1:
+        raw_arg = parts[1].strip().removeprefix("ref_")
+        if raw_arg.isdigit():
+            ref_id = int(raw_arg)
+
+    user, credited_ref = await _ensure_user(message, referred_by=ref_id)
+    if credited_ref:
+        with suppress(Exception):
+            await bot.send_message(
+                credited_ref,
+                f"🎉 Hamkasbingiz <b>{html.escape(user['first_name'])}</b> {BRAND_DISPLAY_NAME} ga qo‘shildi (+50 XP)!",
+                parse_mode="HTML",
+            )
+
+    settings = get_bot_settings()
+    miniapp_url = f"{settings.public_web_url}/miniapp" if settings.is_https_web else None
+
+    await message.answer(
+        "Studiya menyusi faol 👇",
+        reply_markup=keyboards.main_reply_keyboard(miniapp_url=miniapp_url),
+    )
+    await message.answer(
+        _welcome_text(user),
+        reply_markup=keyboards.welcome_inline_keyboard(miniapp_url=miniapp_url),
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("cancel"))
+async def cmd_cancel(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    settings = get_bot_settings()
+    miniapp_url = f"{settings.public_web_url}/miniapp" if settings.is_https_web else None
+    await message.answer(
+        "Amal bekor qilindi. Menyudan tanlang 👇",
+        reply_markup=keyboards.main_reply_keyboard(miniapp_url=miniapp_url),
+    )
+
+
+@router.message(Command("smart"))
+@router.message(F.text == "⚡ Tezkor Mashq (Smart Quiz)")
+async def msg_sprint_hub(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    user, _ = await _ensure_user(message)
+    errs = db.count_pending_errors(user["tg_id"])
+    await message.answer(
+        "⚡ <b>TEZKOR MASHQ STUDIYASI</b>\n\n"
+        "• <b>Kartochka rejimi</b> — shovqinsiz, bitta xabar ichida darhol o‘zbekcha tahlil\n"
+        "• <b>30s Poll Arena</b> — taymerli imtihon bosimi va guruh bellashuvlari uchun\n\n"
+        f"🧠 Xato laboratoriyasida: <b>{errs} ta</b> takrorlanadigan savol",
+        reply_markup=keyboards.sprint_hub_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("test20"))
+async def cmd_test20(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    user, _ = await _ensure_user(message)
+    qs = db.get_diagnostic_20_questions()
+    sid = db.create_inline_quiz_session(user["tg_id"], "CEFR & IELTS Diagnostika (20 savol)", "diag20", 0, qs)
+    sess = db.get_inline_quiz_session(sid)
+    if sess:
+        txt, kb = _render_question_card(sess, 0)
+        await message.answer(txt, reply_markup=kb, parse_mode="HTML")
+
+
+@router.message(Command("daily"))
+async def cmd_daily(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    user, _ = await _ensure_user(message)
+    qs = db.get_daily_10_questions()
+    sid = db.create_inline_quiz_session(user["tg_id"], "Kunlik 10 savol Sprint", "daily10", 0, qs)
+    sess = db.get_inline_quiz_session(sid)
+    if sess:
+        txt, kb = _render_question_card(sess, 0)
+        await message.answer(txt, reply_markup=kb, parse_mode="HTML")
+
+
+@router.message(Command("modules"))
+@router.message(F.text == "🎓 Akademiya (CEFR & IELTS)")
+async def cmd_academy(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    settings = get_bot_settings()
+    await _ensure_user(message)
+    cats = db.list_bot_categories()
+    await message.answer(
+        f"🎓 <b>{BRAND_DISPLAY_NAME.upper()} · AKADEMIYA</b>\n\n"
+        "Cambridge CAE, British Council Idioms, Error Spotting, IELTS Academic Style va Audio Lug‘at kutubxonasi:",
+        reply_markup=keyboards.academy_keyboard(cats, settings.bot_username),
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("errors"))
+@router.message(F.text == "🧠 Xato Laboratoriyasi")
+async def cmd_errors(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    user, _ = await _ensure_user(message)
+    await _send_error_lab(message.chat.id, user["tg_id"], message.bot)
+
+
+async def _send_error_lab(chat_id: int, tg_id: int, bot: Bot) -> None:
+    errs = db.list_error_notebook(tg_id, limit=20)
+    topics = db.get_topic_breakdown(tg_id)
+    radar = [f"<code>{_bar(t['pct'])}</code> {t['pct']}% · {html.escape(t['topic_label'][:30])}" for t in topics[:4]]
+
+    if not errs:
+        text = (
+            "🧠 <b>XATO LABORATORIYASI</b>\n\n"
+            "✅ Hozircha hal qilinmagan xato savol yo‘q!\n"
+            "Testlarda adashilgan savollar avtomatik shu yerga tushadi — to‘g‘ri topganingizda laboratoriya uni yopadi."
+        )
+    else:
+        preview = "\n".join(
+            f"{i + 1}. <i>{html.escape(e['prompt'][:72])}...</i> (xato: {e['wrong_count']}×)"
+            for i, e in enumerate(errs[:5])
+        )
+        text = (
+            f"🧠 <b>XATO LABORATORIYASI — {len(errs)} ta savol</b>\n\n"
+            f"{preview}\n\n"
+            "<i>Kartochka yoki Poll rejimida yeching — to‘g‘ri javob berilgan savol avtomatik tozalanadi.</i>"
+        )
+    if radar:
+        text += "\n\n📡 <b>Mavzular bo‘yicha aniqlik:</b>\n" + "\n".join(radar)
+
+    await bot.send_message(
+        chat_id, text, reply_markup=keyboards.error_lab_keyboard(len(errs)), parse_mode="HTML"
+    )
+
+
+# --- Pronunciation & SRS Flashcards Studio ---
+
+
+def _format_srs_card(item: dict[str, Any], revealed: bool) -> str:
+    lvl_badges = ["🆕 Yangi", "🌱 1-daraja", "📘 2-daraja", "🎓 3-daraja", "🏆 Mustahkam"]
+    lvl_txt = lvl_badges[min(4, int(item.get("mastery_level", 0)))]
+    ipa = f"  <code>{html.escape(item['ipa'])}</code>" if item.get("ipa") else ""
+    header = (
+        f"🎙 <b>SRS AKADEMIK LUG‘AT</b>  ·  {lvl_txt}\n"
+        f"<i>{html.escape(item['unit_title'])}</i>\n\n"
+        f"🔤 <b>{html.escape(item['word'])}</b>{ipa}  <i>({html.escape(item['part_of_speech'])})</i>\n"
+    )
+    if not revealed:
+        return header + "\n<i>Avval ma’nosini eslab ko‘ring, so‘ng «Tarjima &amp; Misolni ochish» yoki «🔊 Talaffuz» bosing.</i>"
+    return (
+        header
+        + f"\n🇺🇿 <b>Ma’nosi:</b> {html.escape(item['translation_uz'])}\n"
+        f"🇬🇧 <b>Ta’rif:</b> {html.escape(item['definition_en'])}\n\n"
+        f"💬 <b>Misol:</b> <i>{html.escape(item['example_en'])}</i>\n"
+        f"↳ {html.escape(item['example_uz'])}"
+    )
+
+
+@router.message(Command("vocab"))
+@router.message(F.text == "🎙 Talaffuz & SRS Lug'at")
+async def cmd_vocab(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    user, _ = await _ensure_user(message)
+    items = db.list_srs_vocabulary(user["tg_id"])
+    if not items:
+        await message.answer("Lug‘at bazasi hozircha bo‘sh.")
+        return
+    card = items[0]
+    await message.answer(
+        _format_srs_card(card, revealed=False),
+        reply_markup=keyboards.srs_vocab_keyboard(0, len(items), card["id"], card["word"], False),
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("word"))
+async def cmd_word_lookup(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await _ensure_user(message)
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await state.set_state(VocabLookupState.waiting_word)
+        await message.answer("🔍 Istalgan inglizcha so‘zni yozing (masalan: <code>resilient</code> yoki <code>mitigate</code>):", parse_mode="HTML")
+        return
+    await _send_live_word_audio(message, parts[1])
+
+
+@router.callback_query(F.data == "srs:lookup")
+async def cb_srs_lookup(cb: CallbackQuery, state: FSMContext) -> None:
+    await _safe_answer(cb)
+    await state.set_state(VocabLookupState.waiting_word)
+    if cb.message:
+        await cb.message.answer("🔍 Qaysi inglizcha so‘zning talaffuzi va ma’nosi kerak? Yozing:", parse_mode="HTML")
+
+
+@router.message(VocabLookupState.waiting_word, F.text)
+async def msg_vocab_lookup_input(message: Message, state: FSMContext) -> None:
+    q = (message.text or "").strip()
+    if q.startswith("/"):
+        await state.clear()
+        return
+    await state.clear()
+    await _send_live_word_audio(message, q)
+
+
+async def _send_live_word_audio(message: Message, raw_word: str) -> None:
+    info = await vocab_service.lookup_word_with_audio(raw_word)
+    word_to_say = info["word"] if info.get("found") else raw_word.strip()
+
+    if info.get("found"):
+        ipa = f"  <code>{html.escape(info['ipa'])}</code>" if info.get("ipa") else ""
+        lines = [f"🎙 <b>{html.escape(info['word'])}</b>{ipa}"]
+        for m in info.get("meanings", []):
+            pos = html.escape(m["pos"])
+            defn = html.escape(m["definition"][:180])
+            lines.append(f"\n• <i>({pos})</i> {defn}")
+            if m.get("example"):
+                lines.append(f"  💬 <i>«{html.escape(m['example'][:150])}»</i>")
+        await message.answer("\n".join(lines), parse_mode="HTML")
+    else:
+        await message.answer(f"🎙 <b>{html.escape(word_to_say)}</b> — talaffuz tayyorlanmoqda...", parse_mode="HTML")
+
+    audio_bytes = await vocab_service.synthesize_pronunciation_mp3(word_to_say)
+    if audio_bytes:
+        ipa_suffix = f" ({info['ipa']})" if info.get("ipa") else ""
+        await message.answer_audio(
+            BufferedInputFile(audio_bytes, filename=f"{word_to_say}.mp3"),
+            title=f"{word_to_say}{ipa_suffix}",
+            performer=f"{BRAND_DISPLAY_NAME} (UK)",
+        )
+
+
+@router.callback_query(F.data.startswith("srs:v:"))
+async def cb_srs_view(cb: CallbackQuery) -> None:
+    await _safe_answer(cb)
+    user, _ = await _ensure_user(cb)
+    _, _, idx_str, rev_str = cb.data.split(":")
+    items = db.list_srs_vocabulary(user["tg_id"])
+    if not items:
+        return
+    idx = int(idx_str) % len(items)
+    rev = rev_str == "1"
+    card = items[idx]
+    await _safe_edit(
+        cb,
+        _format_srs_card(card, rev),
+        keyboards.srs_vocab_keyboard(idx, len(items), card["id"], card["word"], rev),
+    )
+
+
+@router.callback_query(F.data.startswith("srs:rate:"))
+async def cb_srs_rate(cb: CallbackQuery) -> None:
+    user, _ = await _ensure_user(cb)
+    _, _, idx_str, wid_str, rem_str = cb.data.split(":")
+    res = db.record_srs_review(user["tg_id"], int(wid_str), remembered=(rem_str == "1"))
+    await _safe_answer(cb, f"+{res['xp']} XP · SRS yangilandi!")
+    items = db.list_srs_vocabulary(user["tg_id"])
+    if not items:
+        return
+    next_idx = (int(idx_str) + 1) % len(items)
+    card = items[next_idx]
+    await _safe_edit(
+        cb,
+        _format_srs_card(card, False),
+        keyboards.srs_vocab_keyboard(next_idx, len(items), card["id"], card["word"], False),
+    )
+
+
+@router.callback_query(F.data.startswith("srs:say:"))
+async def cb_srs_say(cb: CallbackQuery) -> None:
+    word = cb.data.split(":", 2)[2]
+    await _safe_answer(cb, "🔊 Talaffuz yuborilmoqda...")
+    info = await vocab_service.lookup_word_with_audio(word)
+    audio_bytes = await vocab_service.synthesize_pronunciation_mp3(word)
+    if audio_bytes and cb.message:
+        ipa_suffix = f" ({info['ipa']})" if info.get("ipa") else ""
+        await cb.message.answer_audio(
+            BufferedInputFile(audio_bytes, filename="pronunciation.mp3"),
+            title=f"{word}{ipa_suffix}",
+            performer=f"{BRAND_DISPLAY_NAME} (UK)",
+        )
+    elif cb.message:
+        await cb.message.answer(f"⚠️ «{html.escape(word)}» uchun audio yaratib bo‘lmadi.", parse_mode="HTML")
+
+
+# --- Native Idioms, Phrasals & Confusable Words Browser ---
+
+
+@router.message(Command("idioms"))
+async def cmd_idioms(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await _ensure_user(message)
+    cards = db.list_english_cards("all")
+    if not cards:
+        await message.answer("Kartochkalar bo‘sh.")
+        return
+    await message.answer(
+        _format_english_card(cards[0]),
+        reply_markup=keyboards.idiom_cards_keyboard("all", 0, len(cards), cards[0]["term_en"]),
+        parse_mode="HTML",
+    )
+
+
+def _format_english_card(card: dict[str, Any]) -> str:
+    kind_badges = {
+        "idiom": "💬 NATIVE IDIOM (C1)",
+        "phrasal": "🔗 PHRASAL VERB (B2–C1)",
+        "nuance": "⚖️ CONFUSABLE NUANCE",
+    }
+    badge = kind_badges.get(card["kind"], "💡 ENGLISH EXPRESSION")
+    return (
+        f"<b>{badge}</b>\n\n"
+        f"🇬🇧 <b>{html.escape(card['term_en'])}</b>\n"
+        f"🇺🇿 <i>{html.escape(card['short_uz'])}</i>\n\n"
+        f"💡 <b>Izoh:</b> {html.escape(card['explanation_uz'])}\n\n"
+        f"🗣 <b>Misol:</b> <code>{html.escape(card['example_text'])}</code>"
+    )
+
+
+# --- Radar Profile & CEFR/IELTS Estimator ---
+
+
+@router.message(Command("status"))
+@router.message(Command("stats"))
+@router.message(F.text == "📈 Profil & Radar")
+async def cmd_profile_radar(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    user, _ = await _ensure_user(message)
+    await _send_radar_profile(message.chat.id, user["tg_id"], message.bot)
+
+
+async def _send_radar_profile(chat_id: int, tg_id: int, bot: Bot) -> None:
+    settings = get_bot_settings()
+    user, rank, total = db.get_user_rank_and_stats(tg_id)
+    ans = int(user["answered_count"])
+    cor = int(user["correct_count"])
+    cefr, pct, ielts_band = db.estimate_cefr_and_ielts(cor, ans)
+    badge = db.get_player_rank_badge(int(user["xp"]))
+    errs = db.count_pending_errors(tg_id)
+    srs_done = db.count_srs_mastered(tg_id)
+    topics = db.get_topic_breakdown(tg_id)
+
+    radar_block = ""
+    if topics:
+        lines = []
+        for i, t in enumerate(topics[:5]):
+            marker = "🔥" if i == 0 and t["pct"] < 75 else "▫️"
+            lines.append(f"{marker} <code>{_bar(t['pct'], 8)}</code> <b>{t['pct']}%</b> · {html.escape(t['topic_label'][:26])}")
+        radar_block = "\n\n📡 <b>Bilim Radari (Eng zaifdan boshlab):</b>\n" + "\n".join(lines)
+
+    await bot.send_message(
+        chat_id,
+        f"📈 <b>PROFIL &amp; CEFR RADARI</b>\n\n"
+        f"👤 <b>{html.escape(user['first_name'])}</b>  ·  <code>ID: {user['tg_id']}</code>\n"
+        f"🏷 Daraja: <b>{html.escape(badge)}</b>  ·  🔥 Streak: <b>{user['streak_days']} kun</b>\n"
+        f"✨ XP: <b>{user['xp']}</b>  ·  🏅 O‘rin: <b>#{rank}/{total}</b>\n\n"
+        f"🎓 <b>Taxminiy CEFR:</b> {html.escape(cefr)}\n"
+        f"📊 <b>IELTS ko‘rsatkichi:</b> {html.escape(ielts_band)}\n"
+        f"🎯 <b>Aniqlik:</b> {cor}/{ans} ({pct}%)  ·  🧠 Xatolar: {errs}  ·  🎙 SRS: {srs_done}"
+        f"{radar_block}",
+        reply_markup=keyboards.profile_radar_keyboard(tg_id, settings, has_weak=(errs > 0 or bool(topics))),
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("pdf"))
+async def cmd_pdf(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await _ensure_user(message)
+    await message.answer(
+        "📕 <b>PDF KUTUBXONA</b>\nYuklab olmoqchi bo‘lgan qo‘llanmani tanlang:",
+        reply_markup=keyboards.pdf_menu_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("myquiz"))
+async def cmd_myquiz(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    user, _ = await _ensure_user(message)
+    quizzes = db.list_custom_quizzes(user["tg_id"])
+    await message.answer(
+        f"📝 <b>SHAXSIY QUIZ TUZUVCHI</b>\nSizda <b>{len(quizzes)} ta</b> saqlangan quiz bor:",
+        reply_markup=keyboards.my_quizzes_keyboard(quizzes),
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("referral"))
+async def cmd_referral(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    settings = get_bot_settings()
+    user, _ = await _ensure_user(message)
+    link = f"https://t.me/{settings.bot_username}?start={user['tg_id']}"
+    await message.answer(
+        "🤝 <b>HAMKASBNI TAKLIF QILISH</b>\n\n"
+        f"🔗 Havolangiz:\n<code>{link}</code>\n\n"
+        f"Har bir do‘st uchun <b>+50 XP</b> · Jami taklif: <b>{user['referral_count']} ta</b>",
+        reply_markup=keyboards.share_only_keyboard(user["tg_id"], settings),
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("motivation"))
+async def cmd_motivation(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await _ensure_user(message)
+    await message.answer(f"🔥 {secrets.choice(MOTIVATIONS)}", parse_mode="HTML")
+
+
+@router.message(Command("help"))
+async def cmd_help(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await _ensure_user(message)
+    await message.answer(
+        f"📖 <b>{BRAND_DISPLAY_NAME.upper()} — BUYRUQLAR</b>\n\n"
+        "/start — Studiya bosh menyusi\n"
+        "/smart — Smart Adaptive mashq\n"
+        "/test20 — CEFR Diagnostika (20 savol)\n"
+        "/daily — Kunlik 10 savol Sprint\n"
+        "/modules — Akademiya (6 xalqaro yo‘nalish)\n"
+        "/errors — Xato Laboratoriyasi\n"
+        "/vocab — SRS Lug‘at kartalari\n"
+        "/word <code>so‘z</code> — Jonli MP3 talaffuz + IPA\n"
+        "/idioms — Native Idiomlar, Phrasals &amp; Nuances\n"
+        "/pdf — PDF Kutubxona\n"
+        "/myquiz — Word/Excel/AI quiz yaratish\n"
+        "/status — Profil &amp; CEFR Radari",
+        parse_mode="HTML",
+    )
+
+
+# --- Admin Commands ---
+
+
+@router.message(Command("admin"))
+async def cmd_admin(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        return
+    await _ensure_user(message)
+    await message.answer(_format_admin_text(), reply_markup=keyboards.admin_keyboard(), parse_mode="HTML")
+
+
+def _format_admin_text() -> str:
+    ov = db.get_admin_overview()
+    return (
+        f"👑 <b>ADMIN PANEL · {BRAND_DISPLAY_NAME.upper()}</b>\n\n"
+        f"👥 Foydalanuvchilar: <b>{ov['tg_users']}</b>\n"
+        f"📚 Savollar bazasi: <b>{ov['bot_questions']} ta</b>\n"
+        f"💬 Idiom &amp; Nuance kartalari: <b>{ov['english_cards']} ta</b>\n"
+        f"🎙 SRS takrorlashlar: <b>{ov['srs_reviews']} ta</b>\n"
+        f"📝 Shaxsiy quizlar: <b>{ov['custom_quizzes']} ta</b>\n"
+        f"🎯 Jami javoblar: <b>{ov['polls_answered']} ta</b>"
+    )
+
+
+@router.callback_query(F.data == "adm:refresh")
+async def cb_admin_refresh(cb: CallbackQuery) -> None:
+    if not cb.from_user or not db.is_admin(cb.from_user.id):
+        await _safe_answer(cb)
+        return
+    await _safe_answer(cb, "Yangilandi")
+    await _safe_edit(cb, _format_admin_text(), keyboards.admin_keyboard())
+
+
+@router.callback_query(F.data == "adm:broadcast")
+async def cb_admin_broadcast(cb: CallbackQuery, state: FSMContext) -> None:
+    if not cb.from_user or not db.is_admin(cb.from_user.id):
+        await _safe_answer(cb)
+        return
+    await _safe_answer(cb)
+    await state.set_state(AdminBroadcastState.waiting_text)
+    if cb.message:
+        await cb.message.answer("📢 Barcha a’zolarga yuboriladigan xabarni yozing (/cancel bekor qilish):")
+
+
+@router.message(AdminBroadcastState.waiting_text)
+async def msg_admin_broadcast(message: Message, state: FSMContext) -> None:
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        await state.clear()
+        return
+    text = (message.text or "").strip()
+    if not text:
+        return
+    await state.clear()
+
+    from ..database import db_session
+    with db_session() as conn:
+        ids = [r[0] for r in conn.execute("SELECT tg_id FROM tg_users").fetchall()]
+
+    sent = 0
+    for uid in ids:
+        with suppress(Exception):
+            await message.bot.send_message(uid, f"📢 <b>E’lon</b>\n\n{html.escape(text)}", parse_mode="HTML")
+            sent += 1
+    await message.answer(f"✅ {sent}/{len(ids)} a’zoga yuborildi.")
+
+
+# --- Callbacks: Academy, Card Studio, Poll Arena, Errors, Idioms, PDF ---
+
+
+@router.callback_query(F.data == "menu:cats")
+async def cb_categories(cb: CallbackQuery) -> None:
+    await _safe_answer(cb)
+    settings = get_bot_settings()
+    cats = db.list_bot_categories()
+    await _safe_edit(
+        cb,
+        f"🎓 <b>{BRAND_DISPLAY_NAME.upper()} · AKADEMIYA</b>\n\nYo‘nalishni tanlang:",
+        keyboards.academy_keyboard(cats, settings.bot_username),
+    )
+
+
+@router.callback_query(F.data.startswith("cat:"))
+async def cb_category_units(cb: CallbackQuery) -> None:
+    cat_id = int(cb.data.split(":")[1])
+    await _ensure_user(cb)
+    cat = db.get_bot_category(cat_id)
+    units = db.list_category_units(cat_id)
+    if not cat:
+        await _safe_answer(cb, "Bo‘lim topilmadi", show_alert=True)
+        return
+    await _safe_answer(cb)
+    await _safe_edit(
+        cb,
+        f"<b>{html.escape(cat['title'])}</b>\n<i>{html.escape(cat['description'])}</i>\n\nUnitni tanlang:",
+        keyboards.units_keyboard(units),
+    )
+
+
+@router.callback_query(F.data.startswith("bunit:"))
+async def cb_unit_chunks(cb: CallbackQuery) -> None:
+    unit_id = int(cb.data.split(":")[1])
+    await _ensure_user(cb)
+    unit = db.get_bot_unit(unit_id)
+    if not unit:
+        await _safe_answer(cb, "Unit topilmadi", show_alert=True)
+        return
+    qs = db.get_bot_unit_questions(unit_id)
+    await _safe_answer(cb)
+    await _safe_edit(
+        cb,
+        f"<b>{html.escape(unit['category_title'])}</b>\n"
+        f"📘 {html.escape(unit['title'])} — <b>{len(qs)} ta savol</b>\n\n"
+        "🃏 <b>Kartochka</b> (bitta xabarda tezkor) yoki ⏱ <b>30s Poll</b> rejimini tanlang:",
+        keyboards.chunks_keyboard("bot", unit_id, len(qs), f"cat:{unit['category_id']}"),
+    )
+
+
+@router.callback_query(F.data.startswith("card:"))
+async def cb_start_inline_card_quiz(cb: CallbackQuery) -> None:
+    if not cb.from_user:
+        await _safe_answer(cb)
+        return
+    _, kind, source_id_str, chunk_str = cb.data.split(":")
+    source_id = int(source_id_str)
+    await _ensure_user(cb)
+
+    title, _back, selected = _resolve_question_set(kind, source_id, chunk_str, cb.from_user.id)
+    if not selected:
+        await _safe_answer(cb, "Ushbu bo‘limda hozircha savol yo‘q.", show_alert=True)
+        return
+
+    sid = db.create_inline_quiz_session(cb.from_user.id, title, kind, source_id, selected)
+    sess = db.get_inline_quiz_session(sid)
+    if not sess:
+        await _safe_answer(cb, "Sessiya xatosi", show_alert=True)
+        return
+
+    await _safe_answer(cb, "Kartochka boshlandi!")
+    txt, kb = _render_question_card(sess, 0)
+    await _safe_edit(cb, txt, kb)
+
+
+@router.callback_query(F.data.startswith("iq:"))
+async def cb_inline_quiz_answer(cb: CallbackQuery) -> None:
+    if not cb.from_user:
+        await _safe_answer(cb)
+        return
+    _, sid, q_idx_str, opt_str = cb.data.split(":")
+    res = db.submit_inline_quiz_answer(
+        session_id=sid,
+        tg_id=cb.from_user.id,
+        username=cb.from_user.username,
+        first_name=cb.from_user.first_name,
+        q_idx=int(q_idx_str),
+        chosen_option=int(opt_str),
+    )
+    if not res:
+        await _safe_answer(cb, "Bu savol allaqachon belgilangan")
+        return
+    await _safe_answer(cb, "✅ To‘g‘ri!" if res["is_correct"] else "❌ Xato")
+    txt, kb = _render_feedback_card(res, sid)
+    await _safe_edit(cb, txt, kb)
+
+
+@router.callback_query(F.data.startswith("iqn:"))
+async def cb_inline_quiz_next(cb: CallbackQuery) -> None:
+    _, sid, next_str = cb.data.split(":")
+    sess = db.get_inline_quiz_session(sid)
+    if not sess:
+        await _safe_answer(cb, "Mashq muddati tugagan", show_alert=True)
+        return
+    idx = int(next_str)
+    if idx >= len(sess["questions"]):
+        await cb_inline_quiz_finish(cb)
+        return
+    await _safe_answer(cb)
+    txt, kb = _render_question_card(sess, idx)
+    await _safe_edit(cb, txt, kb)
+
+
+@router.callback_query(F.data.startswith("iqf:"))
+async def cb_inline_quiz_finish(cb: CallbackQuery) -> None:
+    if not cb.from_user:
+        await _safe_answer(cb)
+        return
+    sid = cb.data.split(":")[1]
+    sess = db.get_inline_quiz_session(sid)
+    if not sess:
+        await _safe_answer(cb, "Yakunlangan")
+        return
+
+    await _safe_answer(cb)
+    replay_cb = f"card:{sess['quiz_kind']}:{sess['source_id']}:all"
+    summary_txt, err_total = _render_summary_text(
+        title=sess["title"],
+        answered=int(sess["answered_cnt"]),
+        correct=int(sess["correct_cnt"]),
+        xp_gain=int(sess["xp_earned"]),
+        wrong_topics=sess["wrong_topics"],
+        user_id=cb.from_user.id,
+        label="🏁 Interaktiv Mashq yakunlandi!",
+    )
+    await _safe_edit(cb, summary_txt, keyboards.post_quiz_keyboard(replay_cb, "menu:cats", err_total))
+
+
+@router.callback_query(F.data.startswith("run:"))
+async def cb_run_poll_quiz(cb: CallbackQuery) -> None:
+    if not cb.message or not cb.from_user:
+        await _safe_answer(cb)
+        return
+    _, kind, source_id_str, chunk_str = cb.data.split(":")
+    source_id = int(source_id_str)
+    await _ensure_user(cb)
+
+    title, back_cb, selected = _resolve_question_set(kind, source_id, chunk_str, cb.from_user.id)
+    if not selected:
+        await _safe_answer(cb, "Savollar topilmadi.", show_alert=True)
+        return
+
+    await _safe_answer(cb, "Poll Arena boshlanmoqda...")
+    asyncio.create_task(
+        _launch_poll_sequence(
+            bot=cb.bot,
+            chat_id=cb.message.chat.id,
+            user_id=cb.from_user.id,
+            chat_type=cb.message.chat.type,
+            title=title,
+            questions=selected,
+            quiz_kind=kind,
+            source_id=source_id,
+            replay_cb=f"card:{kind}:{source_id}:{chunk_str}",
+            back_cb=back_cb,
+        )
+    )
+
+
+@router.callback_query(F.data.startswith("stop:"))
+async def cb_stop_quiz(cb: CallbackQuery) -> None:
+    chat_id = int(cb.data.split(":")[1])
+    ev = _ACTIVE_QUIZ_STOPS.get(chat_id)
+    if ev:
+        ev.set()
+        await _safe_answer(cb, "To‘xtatilmoqda...")
+    else:
+        await _safe_answer(cb, "Faol poll topilmadi")
+
+
+@router.callback_query(F.data == "menu:errors")
+async def cb_menu_errors(cb: CallbackQuery) -> None:
+    await _safe_answer(cb)
+    user, _ = await _ensure_user(cb)
+    if cb.message:
+        await _send_error_lab(cb.message.chat.id, user["tg_id"], cb.bot)
+
+
+@router.callback_query(F.data == "err:clear")
+async def cb_err_clear(cb: CallbackQuery) -> None:
+    user, _ = await _ensure_user(cb)
+    cleared = db.clear_all_errors(user["tg_id"])
+    await _safe_answer(cb, f"{cleared} ta xato tozalandi")
+    await _safe_edit(
+        cb,
+        "🧹 <b>Xato laboratoriyasi tozalandi!</b>\nSmart mashqni davom ettiring 👇",
+        keyboards.error_lab_keyboard(0),
+    )
+
+
+@router.callback_query(F.data == "menu:stats")
+async def cb_stats_btn(cb: CallbackQuery) -> None:
+    await _safe_answer(cb)
+    user, _ = await _ensure_user(cb)
+    if cb.message:
+        await _send_radar_profile(cb.message.chat.id, user["tg_id"], cb.bot)
+
+
+@router.callback_query(F.data == "menu:board")
+async def cb_board_btn(cb: CallbackQuery) -> None:
+    await _safe_answer(cb)
+    user, _ = await _ensure_user(cb)
+    settings = get_bot_settings()
+    board = db.get_leaderboard(10)
+    medals = ["🥇", "🥈", "🥉"]
+    lines = [
+        f"{medals[i] if i < 3 else f'{i + 1}.'} <b>{html.escape(item['first_name'])}</b> — {item['xp']} XP (🔥 {item['streak_days']}k · {item['correct_count']} ✅)"
+        for i, item in enumerate(board)
+    ]
+    if cb.message:
+        await cb.message.answer(
+            "🏆 <b>TOP 10 REYTING</b>\n\n" + ("\n".join(lines) if lines else "Ma’lumot yo‘q"),
+            reply_markup=keyboards.profile_radar_keyboard(user["tg_id"], settings, False),
+            parse_mode="HTML",
+        )
+
+
+@router.callback_query(F.data.startswith("idioms:"))
+async def cb_idioms_nav(cb: CallbackQuery, state: FSMContext) -> None:
+    parts = cb.data.split(":")
+    action = parts[1]
+    if action == "noop":
+        await _safe_answer(cb)
+        return
+    if action == "search":
+        await _safe_answer(cb)
+        await state.set_state(CardSearchState.waiting_query)
+        if cb.message:
+            await cb.message.answer("🔍 Qaysi idiom, phrasal verb yoki so‘zni izlayapsiz? Yozing (masalan: <code>bullet</code>, <code>imply</code>, <code>gloss</code>):", parse_mode="HTML")
+        return
+
+    kind = parts[2]
+    idx = int(parts[3])
+    cards = db.list_english_cards(kind)
+    if not cards:
+        await _safe_answer(cb, "Kartochka topilmadi", show_alert=True)
+        return
+    idx = idx % len(cards)
+    await _safe_answer(cb)
+    await _safe_edit(
+        cb,
+        _format_english_card(cards[idx]),
+        keyboards.idiom_cards_keyboard(kind, idx, len(cards), cards[idx]["term_en"]),
+    )
+
+
+@router.message(CardSearchState.waiting_query, F.text)
+async def msg_card_search(message: Message, state: FSMContext) -> None:
+    q = (message.text or "").strip()
+    if q.startswith("/"):
+        await state.clear()
+        return
+    await state.clear()
+    hits = db.search_english_cards(q)
+    if not hits:
+        await message.answer(f"🔍 «{html.escape(q)}» bo‘yicha kartochka topilmadi.", parse_mode="HTML")
+        return
+    for item in hits[:3]:
+        await message.answer(_format_english_card(item), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "menu:pdf")
+async def cb_menu_pdf(cb: CallbackQuery) -> None:
+    await _safe_answer(cb)
+    await _ensure_user(cb)
+    await _safe_edit(
+        cb,
+        "📕 <b>PDF KUTUBXONA</b>\nYuklab olmoqchi bo‘lgan to‘plamni tanlang:",
+        keyboards.pdf_menu_keyboard(),
+    )
+
+
+@router.callback_query(F.data.startswith("pdf:"))
+async def cb_send_pdf(cb: CallbackQuery) -> None:
+    await _ensure_user(cb)
+    kind = cb.data.split(":")[1]
+    await _safe_answer(cb, "PDF tayyorlanmoqda...")
+    pdf_path = pdf_gen.generate_study_pdf(kind)
+    captions = {
+        "idioms_cards": f"💬 <b>{BRAND_DISPLAY_NAME} — Native Idioms, Phrasals &amp; Nuances PDF</b>",
+        "vocab": f"📘 <b>{BRAND_DISPLAY_NAME} — IELTS &amp; CEFR Akademik Lug‘at PDF</b>",
+        "collocations": f"📗 <b>{BRAND_DISPLAY_NAME} — C1 Collocations &amp; Transformations PDF</b>",
+        "grammar": f"📕 <b>{BRAND_DISPLAY_NAME} — CEFR B2–C1 Grammatika PDF</b>",
+    }
+    if cb.message:
+        await cb.message.answer_document(
+            FSInputFile(pdf_path),
+            caption=captions.get(kind, "📚 O‘quv qo‘llanma"),
+            parse_mode="HTML",
+        )
+
+
+# --- Custom Quiz Builder ---
+
+
+@router.callback_query(F.data == "menu:my_quizzes")
+async def cb_my_quizzes(cb: CallbackQuery, state: FSMContext) -> None:
+    await _safe_answer(cb)
+    await state.clear()
+    user, _ = await _ensure_user(cb)
+    quizzes = db.list_custom_quizzes(user["tg_id"])
+    desc = (
+        f"Sizda <b>{len(quizzes)} ta</b> shaxsiy quiz saqlangan."
+        if quizzes
+        else "Word, Excel, PDF, TXT yoki AI prompt orqali 200 tagacha savoldan shaxsiy quiz yarating!"
+    )
+    await _safe_edit(cb, f"📝 <b>MENING QUIZLARIM</b>\n\n{desc}", keyboards.my_quizzes_keyboard(quizzes))
+
+
+@router.callback_query(F.data == "myq:create")
+async def cb_myq_create(cb: CallbackQuery, state: FSMContext) -> None:
+    await _safe_answer(cb)
+    await state.set_state(QuizCreateState.waiting_input)
+    await state.update_data(draft_questions=[], draft_source_name="Mening quizim")
+    await _safe_edit(
+        cb,
+        "➕ <b>YANGI QUIZ YARATISH</b>\n\n"
+        "📄 <b>Fayl:</b> Word (.docx), Excel (.xlsx), PDF, TXT, CSV tashlang\n"
+        "✍️ <b>Matn:</b> savollarni shu chatga yuboring\n"
+        "🤖 <b>AI:</b> «AI prompt»ni ChatGPT/Gemini'ga berib natijani tashlang\n\n"
+        "<code>1. Savol?\nA) variant 1\nB) variant 2\nJavob: B\nIzoh: tushuntirish</code>",
+        keyboards.quiz_creator_keyboard(),
+    )
+
+
+@router.callback_query(F.data == "myq:cancel")
+async def cb_myq_cancel(cb: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await _safe_answer(cb, "Bekor qilindi")
+    if cb.message:
+        with suppress(TelegramBadRequest):
+            await cb.message.delete()
+
+
+@router.callback_query(F.data.startswith("tpl:"))
+async def cb_template_action(cb: CallbackQuery) -> None:
+    kind = cb.data.split(":")[1]
+    if not cb.message:
+        await _safe_answer(cb)
+        return
+
+    if kind == "ai":
+        await _safe_answer(cb, "AI prompt yuborildi")
+        await cb.message.answer(
+            "🤖 <b>AI PROMPT (Nusxalab ChatGPT / Gemini’ga yuboring):</b>\n\n"
+            f"<code>{html.escape(quiz_parser.AI_QUIZ_PROMPT)}</code>",
+            parse_mode="HTML",
+        )
+        return
+    if kind == "guide":
+        await _safe_answer(cb)
+        await cb.message.answer(
+            "📖 <b>FORMAT QOIDALARI</b>\n\n"
+            "• <b>Word:</b> <code>1. ...</code> + <code>A) ...</code> + <code>Javob: B</code> (yoki Bold / Highlight / *)\n"
+            "• <b>Excel / CSV:</b> <code>Savol | A | B | C | D | Javob | Izoh</code>\n"
+            "Fayl yoki matn yuborsangiz bot darhol saqlaydi!",
+            parse_mode="HTML",
+        )
+        return
+
+    await _safe_answer(cb, "Shablon tayyorlanmoqda...")
+    builders = {
+        "docx": (quiz_parser.build_docx_template, "📄 Word shablon (.docx)"),
+        "xlsx": (quiz_parser.build_xlsx_template, "📊 Excel shablon (.xlsx)"),
+        "txt": (quiz_parser.build_txt_template, "📝 TXT shablon (.txt)"),
+        "pdf": (quiz_parser.build_pdf_template, "📕 PDF shablon (.pdf)"),
+    }
+    builder, caption = builders[kind]
+    await cb.message.answer_document(FSInputFile(builder()), caption=caption)
+
+
+@router.message(QuizCreateState.waiting_input, F.document)
+async def msg_custom_quiz_file(message: Message, state: FSMContext) -> None:
+    doc = message.document
+    if not doc:
+        return
+    filename = doc.file_name or "quiz.txt"
+    if (doc.file_size or 0) > 8 * 1024 * 1024:
+        await message.answer("⚠️ Fayl hajmi 8 MB dan oshmasligi kerak.")
+        return
+
+    buf = io.BytesIO()
+    await message.bot.download(doc, destination=buf)
+    parsed = quiz_parser.parse_quiz_bytes(filename, buf.getvalue())
+    if not parsed:
+        await message.answer("❌ Fayldan savol topilmadi. Shablonni yuklab tekshiring.", reply_markup=keyboards.quiz_creator_keyboard())
+        return
+
+    data = await state.get_data()
+    combined = (list(data.get("draft_questions", [])) + parsed)[:200]
+    default_title = Path(filename).stem[:50] or "Fayldan quiz"
+    await state.update_data(draft_questions=combined, draft_source_name=default_title)
+    await message.answer(
+        f"✅ <b>{html.escape(filename)}</b> faylidan <b>{len(parsed)} ta</b> savol topildi (Jami: <b>{len(combined)} ta</b>).",
+        reply_markup=keyboards.save_draft_keyboard(len(combined)),
+        parse_mode="HTML",
+    )
+
+
+@router.message(QuizCreateState.waiting_input, F.text)
+async def msg_custom_quiz_text(message: Message, state: FSMContext) -> None:
+    raw = (message.text or "").strip()
+    if raw.startswith("/"):
+        return
+    parsed = quiz_parser.parse_quiz_from_text(raw)
+    if not parsed:
+        await message.answer("⚠️ Savol topilmadi. Namuna: <code>1. ...\\nA) ...\\nB) ...\\nJavob: B</code>", parse_mode="HTML")
+        return
+
+    data = await state.get_data()
+    combined = (list(data.get("draft_questions", [])) + parsed)[:200]
+    await state.update_data(draft_questions=combined)
+    await message.answer(
+        f"✅ <b>{len(parsed)} ta</b> savol qo‘shildi (Jami: <b>{len(combined)} ta</b>).",
+        reply_markup=keyboards.save_draft_keyboard(len(combined)),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "myq:save_draft")
+async def cb_myq_save_prompt(cb: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    if not data.get("draft_questions"):
+        await _safe_answer(cb, "Savollar yo‘q!", show_alert=True)
+        return
+    await _safe_answer(cb)
+    await state.set_state(QuizCreateState.waiting_title)
+    default_name = data.get("draft_source_name", "Mening quizim")
+    if cb.message:
+        await cb.message.answer(
+            f"✏️ Quizingiz nomini yozing (yoki <code>{html.escape(default_name)}</code> uchun <b>.</b> bosing):",
+            parse_mode="HTML",
+        )
+
+
+@router.message(QuizCreateState.waiting_title, F.text)
+async def msg_custom_quiz_title(message: Message, state: FSMContext) -> None:
+    user, _ = await _ensure_user(message)
+    data = await state.get_data()
+    draft = data.get("draft_questions", [])
+    raw_title = (message.text or "").strip()
+    title = data.get("draft_source_name", "Mening quizim") if raw_title == "." else raw_title[:60]
+    if not draft:
+        await state.clear()
+        return
+
+    quiz_id = db.save_custom_quiz(user["tg_id"], title, draft)
+    await state.clear()
+    await message.answer(
+        f"🎉 <b>«{html.escape(title)}»</b> saqlandi (<b>{len(draft)} ta savol</b>)!",
+        reply_markup=keyboards.chunks_keyboard("custom", quiz_id, len(draft), "menu:my_quizzes"),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.startswith("myq:view:"))
+async def cb_myq_view(cb: CallbackQuery) -> None:
+    quiz_id = int(cb.data.split(":")[2])
+    qz, qs = db.get_custom_quiz_with_questions(quiz_id)
+    if not qz:
+        await _safe_answer(cb, "Topilmadi", show_alert=True)
+        return
+    await _safe_answer(cb)
+    await _safe_edit(
+        cb,
+        f"📝 <b>{html.escape(qz['title'])}</b> — <b>{len(qs)} ta savol</b>",
+        keyboards.chunks_keyboard("custom", quiz_id, len(qs), "menu:my_quizzes"),
+    )
+
+
+@router.callback_query(F.data.startswith("myq:del:"))
+async def cb_myq_delete(cb: CallbackQuery) -> None:
+    quiz_id = int(cb.data.split(":")[2])
+    user, _ = await _ensure_user(cb)
+    db.delete_custom_quiz(quiz_id, user["tg_id"])
+    quizzes = db.list_custom_quizzes(user["tg_id"])
+    await _safe_answer(cb, "O‘chirildi")
+    await _safe_edit(
+        cb,
+        f"🗑 O‘chirildi. Qoldi: <b>{len(quizzes)} ta</b>.",
+        keyboards.my_quizzes_keyboard(quizzes),
+    )
+
+
+# --- Native Poll Answer Tracker ---
+
+
+@router.poll_answer()
+async def on_poll_answer(poll_answer: PollAnswer) -> None:
+    if not poll_answer.user or not poll_answer.option_ids:
+        return
+    chosen = poll_answer.option_ids[0]
+    res = db.record_poll_answer(
+        poll_id=poll_answer.poll_id,
+        tg_id=poll_answer.user.id,
+        username=poll_answer.user.username,
+        first_name=poll_answer.user.first_name,
+        chosen_option=chosen,
+    )
+    wait_entry = _ACTIVE_POLL_WAITS.get(poll_answer.poll_id)
+    if wait_entry:
+        ev, tracker = wait_entry
+        if res:
+            tracker["answered"] += 1
+            if res["is_correct"]:
+                tracker["correct"] += 1
+            else:
+                tracker["wrong_topics"].append(res["topic_label"])
+            tracker["xp"] += res["xp_gain"]
+        ev.set()
+
+
+# --- Command Menu & Bot Profile Setup ---
+
+
+BOT_COMMANDS = [
+    BotCommand(command="start", description="Zulayxo English Pro menyusi"),
+    BotCommand(command="smart", description="Smart Adaptive mashq"),
+    BotCommand(command="test20", description="CEFR Diagnostika (20 savol)"),
+    BotCommand(command="modules", description="Akademiya (6 xalqaro yo'nalish)"),
+    BotCommand(command="errors", description="Xato Laboratoriyasi"),
+    BotCommand(command="vocab", description="Talaffuz & SRS Lug'at"),
+    BotCommand(command="word", description="Istalgan so'z audio + IPA"),
+    BotCommand(command="idioms", description="Idiomlar, Phrasals & Nuances"),
+    BotCommand(command="pdf", description="PDF Kutubxona"),
+    BotCommand(command="myquiz", description="Shaxsiy quiz yaratish"),
+    BotCommand(command="status", description="Profil & CEFR Radari"),
+    BotCommand(command="help", description="Yordam"),
+]
+
+
+async def setup_bot_profile(bot: Bot, _settings: BotSettings) -> None:
+    await bot.set_my_commands(BOT_COMMANDS)
+    with suppress(Exception):
+        me = await bot.get_me()
+        if me.first_name != BRAND_DISPLAY_NAME:
+            await bot.set_my_name(name=BRAND_DISPLAY_NAME)
+    with suppress(Exception):
+        await bot.set_my_short_description(
+            f"{BRAND_DISPLAY_NAME} — CEFR B2–C1, IELTS, Native Idioms, MP3 Talaffuz va Smart Xato Laboratoriyasi."
+        )
+    with suppress(Exception):
+        if _settings.is_https_web:
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(
+                    text="🚀 Mini App",
+                    web_app=WebAppInfo(url=f"{_settings.public_web_url}/miniapp"),
+                )
+            )
+        else:
+            await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+
+
+def create_bot_and_dispatcher(settings: BotSettings | None = None) -> tuple[Bot, Dispatcher]:
+    cfg = settings or get_bot_settings()
+    if not cfg.token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN .env faylida topilmadi")
+    bot = Bot(token=cfg.token)
+    dp = Dispatcher()
+    dp.include_router(router)
+    return bot, dp

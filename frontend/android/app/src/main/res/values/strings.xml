@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">LinguaPeak IELTS</string>
+    <string name="title_activity_main">LinguaPeak IELTS</string>
+    <string name="package_name">uz.linguapeak.ielts</string>
+    <string name="custom_url_scheme">uz.linguapeak.ielts</string>
+</resources>

@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: zulayxo-english-pro
+    runtime: docker
+    plan: free
+    healthCheckPath: /ping
+    autoDeploy: true
+    envVars:
+      - key: APP_SECRET
+        generateValue: true
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: BOT_USERNAME
+        value: Zulayxo1eng_bot
+      - key: BOT_BRAND
+        value: Zulayxo English Pro
+      - key: ADMIN_CHAT_IDS
+        value: "5394928008"
+      - key: ALLOW_TELEGRAM_PREVIEW_OTP
+        value: "false"

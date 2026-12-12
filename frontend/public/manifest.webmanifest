@@ -1,0 +1,20 @@
+{
+  "id": "uz.linguapeak.ielts",
+  "name": "LinguaPeak — IELTS & CEFR Platformasi",
+  "short_name": "LinguaPeak",
+  "description": "IELTS va CEFR B1-C1 tayyorlov platformasi: grammatika, flashcard lug'at va taymerli mock imtihonlar.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#070B14",
+  "theme_color": "#090E1A",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

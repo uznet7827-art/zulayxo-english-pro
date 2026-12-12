@@ -1,0 +1,1521 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Award,
+  BarChart3,
+  BookOpen,
+  Brain,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Crown,
+  FileSpreadsheet,
+  FileText,
+  Flame,
+  Layers,
+  Moon,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Sun,
+  Trash2,
+  Trophy,
+  Upload,
+  Volume2,
+  XCircle,
+  Zap,
+} from "lucide-react";
+import { BrandLogo } from "../components/BrandLogo";
+import { useApp } from "../context/AppContext";
+import {
+  type BootstrapPayload,
+  type DictionaryLookupResponse,
+  type EnglishCardItem,
+  type QuizQuestionItem,
+  type QuizSessionPayload,
+  type SrsWordItem,
+  miniappApi,
+  triggerHaptic,
+} from "./miniappApi";
+
+type MiniTab = "home" | "errors" | "vocab" | "studio" | "radar";
+type VocabSubTab = "srs" | "dict" | "cards";
+
+const PDF_GUIDES = [
+  {
+    kind: "idioms_cards",
+    title: "C1 Idioms & Nuances",
+    subtitle: "24 ta asosiy ibora, phrasal verb va farqlar",
+    badge: "PDF",
+  },
+  {
+    kind: "vocab",
+    title: "Academic Word List",
+    subtitle: "IELTS & CEFR C1 muhim akademik lug'at",
+    badge: "PDF",
+  },
+  {
+    kind: "collocations",
+    title: "IELTS Collocations",
+    subtitle: "Band 7.5+ uchun kuchli so'z birikmalari",
+    badge: "PDF",
+  },
+  {
+    kind: "grammar",
+    title: "Grammar Formula Sheet",
+    subtitle: "Inversion, Conditionals, Cleft Sentences",
+    badge: "PDF",
+  },
+];
+
+function nextTierTarget(xp: number): { label: string; min: number; max: number } {
+  if (xp < 100) return { label: "B2 Challenger", min: 0, max: 100 };
+  if (xp < 250) return { label: "C1 Scholar", min: 100, max: 250 };
+  if (xp < 600) return { label: "IELTS 8.5 Pro", min: 250, max: 600 };
+  if (xp < 1200) return { label: "Fluent Legend", min: 600, max: 1200 };
+  return { label: "Max Master", min: 1200, max: 1500 };
+}
+
+const SoundWave: React.FC<{ active: boolean }> = ({ active }) => {
+  if (!active) return <Volume2 className="h-4 w-4" />;
+  return (
+    <span className="inline-flex h-4 items-end gap-[2px]" aria-hidden="true">
+      <span className="sound-bar-1 w-[2.5px] rounded-full bg-current" />
+      <span className="sound-bar-2 w-[2.5px] rounded-full bg-current" />
+      <span className="sound-bar-3 w-[2.5px] rounded-full bg-current" />
+    </span>
+  );
+};
+
+export const MiniApp: React.FC = () => {
+  const { theme, toggleTheme, notify } = useApp();
+  const [tab, setTab] = useState<MiniTab>("home");
+  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<BootstrapPayload | null>(null);
+
+  // Category expansion
+  const [openCatId, setOpenCatId] = useState<number | null>(null);
+
+  // Active quiz session state
+  const [quizSession, setQuizSession] = useState<QuizSessionPayload | null>(null);
+  const [qIdx, setQIdx] = useState(0);
+  const [chosenOpt, setChosenOpt] = useState<number | null>(null);
+  const [answerFeedback, setAnswerFeedback] = useState<{
+    is_correct: boolean;
+    xp_gain: number;
+    correct_index: number;
+    explanation: string;
+  } | null>(null);
+  const [quizScore, setQuizScore] = useState(0);
+  const [quizXp, setQuizXp] = useState(0);
+  const [quizWrongTopics, setQuizWrongTopics] = useState<string[]>([]);
+  const [quizFinished, setQuizFinished] = useState(false);
+
+  // Error lab
+  const [errorItems, setErrorItems] = useState<QuizQuestionItem[]>([]);
+  const [errorsLoading, setErrorsLoading] = useState(false);
+
+  // Vocab / SRS / Dictionary / Cards
+  const [vocabSubTab, setVocabSubTab] = useState<VocabSubTab>("srs");
+  const [srsWords, setSrsWords] = useState<SrsWordItem[]>([]);
+  const [srsIndex, setSrsIndex] = useState(0);
+  const [srsFlipped, setSrsFlipped] = useState(false);
+  const [cards, setCards] = useState<EnglishCardItem[]>([]);
+  const [cardKind, setCardKind] = useState("all");
+  const [cardQuery, setCardQuery] = useState("");
+  const [dictQuery, setDictQuery] = useState("ubiquitous");
+  const [dictResult, setDictResult] = useState<DictionaryLookupResponse | null>(null);
+  const [dictLoading, setDictLoading] = useState(false);
+
+  // Studio (custom quiz + pdf)
+  const [customTitle, setCustomTitle] = useState("");
+  const [customRawText, setCustomRawText] = useState("");
+  const [studioBusy, setStudioBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Audio playback
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [speakingKey, setSpeakingKey] = useState<string | null>(null);
+
+  const loadBootstrap = useCallback(async () => {
+    try {
+      const payload = await miniappApi.bootstrap();
+      setData(payload);
+      if (payload.categories.length > 0 && openCatId === null) {
+        setOpenCatId(payload.categories[0].id);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Ma'lumot yuklanmadi", "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [notify, openCatId]);
+
+  const loadErrors = useCallback(async () => {
+    setErrorsLoading(true);
+    try {
+      const res = await miniappApi.getErrors();
+      setErrorItems(res.items);
+    } catch {
+      // ignore silently
+    } finally {
+      setErrorsLoading(false);
+    }
+  }, []);
+
+  const loadCardsAndSrs = useCallback(async (kind = cardKind, q = cardQuery) => {
+    try {
+      const res = await miniappApi.getCards(kind, q);
+      setCards(res.cards);
+      setSrsWords(res.srs_words);
+    } catch {
+      // ignore silently
+    }
+  }, [cardKind, cardQuery]);
+
+  useEffect(() => {
+    const wa = window.Telegram?.WebApp;
+    wa?.ready?.();
+    wa?.expand?.();
+    void loadBootstrap();
+    void loadErrors();
+    void loadCardsAndSrs("all", "");
+  }, [loadBootstrap, loadErrors, loadCardsAndSrs]);
+
+  const playAudio = async (text: string, key: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    triggerHaptic("light");
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    setSpeakingKey(key);
+    try {
+      const audio = new Audio(`/api/miniapp/pronounce?text=${encodeURIComponent(clean)}`);
+      audioRef.current = audio;
+      audio.onended = () => setSpeakingKey(null);
+      audio.onerror = () => {
+        setSpeakingKey(null);
+        notify("Audio ijro etib bo'lmadi", "error");
+      };
+      await audio.play();
+    } catch {
+      setSpeakingKey(null);
+    }
+  };
+
+  const launchQuiz = async (mode: string, sourceId?: number) => {
+    triggerHaptic("medium");
+    try {
+      const session = await miniappApi.startQuiz(mode, sourceId);
+      if (!session.questions.length) {
+        notify(
+          mode === "errors"
+            ? "Xatolar daftari bo'sh — ajoyib natija!"
+            : "Bu bo'limda hali savollar yo'q.",
+          "info"
+        );
+        return;
+      }
+      setQuizSession(session);
+      setQIdx(0);
+      setChosenOpt(null);
+      setAnswerFeedback(null);
+      setQuizScore(0);
+      setQuizXp(0);
+      setQuizWrongTopics([]);
+      setQuizFinished(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Test boshlanmadi", "error");
+    }
+  };
+
+  const handleChooseOption = async (optIdx: number) => {
+    if (!quizSession || chosenOpt !== null) return;
+    const q = quizSession.questions[qIdx];
+    setChosenOpt(optIdx);
+    try {
+      const res = await miniappApi.submitAnswer({
+        prompt: q.prompt,
+        options: q.options,
+        correct_index: q.correct_index,
+        chosen_option: optIdx,
+        explanation: q.explanation || "",
+        topic_label: q.topic_label || quizSession.title,
+      });
+      setAnswerFeedback({
+        is_correct: res.is_correct,
+        xp_gain: res.xp_gain,
+        correct_index: res.correct_index,
+        explanation: res.explanation,
+      });
+      setQuizXp((prev) => prev + res.xp_gain);
+      if (res.is_correct) {
+        triggerHaptic("success");
+        setQuizScore((prev) => prev + 1);
+      } else {
+        triggerHaptic("error");
+        const topic = q.topic_label || quizSession.title;
+        setQuizWrongTopics((prev) => (prev.includes(topic) ? prev : [...prev, topic]));
+      }
+      setData((prev) => (prev ? { ...prev, profile: res.profile } : prev));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Javob yuborilmadi", "error");
+    }
+  };
+
+  const handleNextQuestion = () => {
+    if (!quizSession) return;
+    if (qIdx + 1 >= quizSession.questions.length) {
+      setQuizFinished(true);
+      void loadErrors();
+      void loadBootstrap();
+    } else {
+      setQIdx((prev) => prev + 1);
+      setChosenOpt(null);
+      setAnswerFeedback(null);
+    }
+  };
+
+  const handleClearErrors = async () => {
+    try {
+      const res = await miniappApi.clearErrors();
+      setErrorItems([]);
+      setData((prev) => (prev ? { ...prev, profile: res.profile } : prev));
+      notify(`${res.cleared} ta xato yechildi deb belgilandi`, "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Tozalab bo'lmadi", "error");
+    }
+  };
+
+  const handleSrsAction = async (remembered: boolean) => {
+    const word = srsWords[srsIndex];
+    if (!word) return;
+    triggerHaptic(remembered ? "success" : "light");
+    try {
+      const res = await miniappApi.reviewSrs(word.id, remembered);
+      setData((prev) => (prev ? { ...prev, profile: res.profile } : prev));
+      setSrsWords(res.srs_words);
+      setSrsFlipped(false);
+      setSrsIndex((prev) => (prev + 1 >= res.srs_words.length ? 0 : prev));
+      notify(remembered ? `+${res.review.xp} XP · Eslab qolindi` : "Tez orada qayta chiqadi", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "SRS saqlanmadi", "error");
+    }
+  };
+
+  const handleDictSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!dictQuery.trim()) return;
+    setDictLoading(true);
+    try {
+      const res = await miniappApi.lookupDictionary(dictQuery);
+      setDictResult(res);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Lug'atdan topilmadi", "error");
+    } finally {
+      setDictLoading(false);
+    }
+  };
+
+  const handleCreateCustomFromText = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customRawText.trim()) return;
+    setStudioBusy(true);
+    try {
+      const res = await miniappApi.createCustomFromText(
+        customTitle.trim() || "Shaxsiy Test",
+        customRawText
+      );
+      setData((prev) => (prev ? { ...prev, custom_quizzes: res.custom_quizzes } : prev));
+      setCustomTitle("");
+      setCustomRawText("");
+      notify(`${res.question_count} ta savoldan test yaratildi`, "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Test yaratilmadi", "error");
+    } finally {
+      setStudioBusy(false);
+    }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setStudioBusy(true);
+    try {
+      const res = await miniappApi.uploadCustomFile(file, customTitle.trim());
+      setData((prev) => (prev ? { ...prev, custom_quizzes: res.custom_quizzes } : prev));
+      setCustomTitle("");
+      notify(`${res.title} · ${res.question_count} ta savol yuklandi`, "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Fayl o'qilmadi", "error");
+    } finally {
+      setStudioBusy(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleDeleteCustomQuiz = async (quizId: number) => {
+    try {
+      const res = await miniappApi.deleteCustomQuiz(quizId);
+      setData((prev) => (prev ? { ...prev, custom_quizzes: res.custom_quizzes } : prev));
+      notify("Quiz o'chirildi", "info");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "O'chirib bo'lmadi", "error");
+    }
+  };
+
+  const dueSrsCount = useMemo(() => {
+    const now = Math.floor(Date.now() / 1000);
+    return srsWords.filter((w) => w.next_review_at <= now).length;
+  }, [srsWords]);
+
+  const profile = data?.profile;
+  const tier = nextTierTarget(profile?.xp || 0);
+  const tierPct = Math.min(
+    100,
+    Math.max(4, Math.round((((profile?.xp || 0) - tier.min) / Math.max(1, tier.max - tier.min)) * 100))
+  );
+  const currentSrs = srsWords[srsIndex];
+
+  return (
+    <div className="relative min-h-screen overflow-x-hidden bg-[#F3F4F8] pb-28 text-slate-900 transition-colors duration-300 dark:bg-[#090B10] dark:text-slate-100">
+      {/* Ambient background orbs matching LinguaPeak web design */}
+      <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
+        <div className="animate-orb-a absolute -top-32 -left-24 h-[420px] w-[420px] rounded-full bg-amber-300/30 blur-[110px] dark:bg-amber-500/10" />
+        <div className="animate-orb-b absolute top-16 -right-28 h-[440px] w-[440px] rounded-full bg-sky-300/35 blur-[120px] dark:bg-sky-500/12" />
+        <div className="animate-orb-a absolute bottom-0 left-1/3 h-[340px] w-[340px] rounded-full bg-indigo-200/30 blur-[120px] dark:bg-indigo-500/10" />
+      </div>
+
+      {/* Top floating frosted header */}
+      <header className="sticky top-0 z-40 px-3 pt-2.5 sm:px-6">
+        <div className="glass-panel mx-auto flex max-w-4xl items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <BrandLogo size={30} />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-sm font-bold tracking-tight text-slate-950 dark:text-white">
+                  Zulayxo English Pro
+                </span>
+                <span className="hidden rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400 sm:inline-block">
+                  Mini App
+                </span>
+              </div>
+              <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {profile ? `${profile.cefr} · ${profile.ielts_band}` : "Yuklanmoqda..."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {profile && (
+              <div className="flex items-center gap-2 rounded-xl border border-slate-900/10 bg-white/75 px-2.5 py-1.5 text-xs font-bold dark:border-white/10 dark:bg-white/[0.06]">
+                <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                  <Flame className="h-3.5 w-3.5" />
+                  {profile.streak_days}d
+                </span>
+                <span className="text-slate-300 dark:text-slate-700">|</span>
+                <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {profile.xp} XP
+                </span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="btn-push flex h-8 w-8 items-center justify-center rounded-xl border border-slate-900/10 bg-white/75 text-slate-700 hover:bg-white dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+              aria-label="Mavzuni almashtirish"
+            >
+              {theme === "dark" ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="relative z-10 mx-auto max-w-4xl px-3 pt-4 sm:px-6">
+        {loading && !data ? (
+          <div className="glass-panel mt-6 rounded-3xl p-8 text-center">
+            <div className="mx-auto mb-3 h-10 w-10 animate-spin rounded-full border-2 border-amber-500 border-t-transparent" />
+            <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+              Zulayxo English Pro tayyorlanmoqda...
+            </p>
+          </div>
+        ) : quizSession ? (
+          /* ACTIVE INTERACTIVE QUIZ STAGE */
+          <section className="animate-fade-scale space-y-4">
+            <div className="glass-panel rounded-3xl p-4 sm:p-6">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuizSession(null);
+                    void loadBootstrap();
+                    void loadErrors();
+                  }}
+                  className="btn-push inline-flex items-center gap-1.5 rounded-xl border border-slate-900/10 bg-white/80 px-3 py-1.5 text-xs font-semibold dark:border-white/10 dark:bg-white/[0.06]"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Chiqish
+                </button>
+                <span className="truncate text-xs font-bold text-slate-600 dark:text-slate-300">
+                  {quizSession.title}
+                </span>
+                <span className="rounded-lg bg-slate-950 px-2.5 py-1 text-xs font-bold text-white dark:bg-white dark:text-slate-950">
+                  {quizFinished
+                    ? `${quizScore}/${quizSession.questions.length}`
+                    : `${qIdx + 1}/${quizSession.questions.length}`}
+                </span>
+              </div>
+
+              {!quizFinished ? (
+                <>
+                  {/* Progress track */}
+                  <div className="mb-5 h-2 overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-amber-500 to-sky-500 transition-all duration-300"
+                      style={{
+                        width: `${Math.round(((qIdx + (chosenOpt !== null ? 1 : 0)) / quizSession.questions.length) * 100)}%`,
+                      }}
+                    />
+                  </div>
+
+                  {(() => {
+                    const q = quizSession.questions[qIdx];
+                    return (
+                      <div className="space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/20 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                            {q.topic_label || "C1 Practice"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => playAudio(q.prompt, `q-${qIdx}`)}
+                            className="btn-push inline-flex items-center gap-1.5 rounded-xl border border-slate-900/10 bg-white/80 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-white/[0.08] dark:text-slate-200"
+                          >
+                            <SoundWave active={speakingKey === `q-${qIdx}`} />
+                            Eshitish
+                          </button>
+                        </div>
+
+                        <h2 className="text-lg leading-relaxed font-bold text-slate-950 dark:text-white sm:text-xl">
+                          {q.prompt}
+                        </h2>
+
+                        <div className="grid gap-2.5">
+                          {q.options.map((opt, idx) => {
+                            const letter = ["A", "B", "C", "D"][idx] || String(idx + 1);
+                            const isPicked = chosenOpt === idx;
+                            const isCorrectOpt = answerFeedback?.correct_index === idx;
+                            let stateClass =
+                              "border-slate-900/10 bg-white/85 hover:border-amber-500/40 dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-white/25";
+                            if (answerFeedback) {
+                              if (isCorrectOpt) {
+                                stateClass =
+                                  "border-emerald-500/60 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200";
+                              } else if (isPicked && !answerFeedback.is_correct) {
+                                stateClass =
+                                  "border-rose-500/60 bg-rose-500/15 text-rose-900 dark:text-rose-200";
+                              } else {
+                                stateClass =
+                                  "border-slate-900/5 bg-white/40 opacity-60 dark:border-white/5 dark:bg-white/[0.02]";
+                              }
+                            }
+
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                disabled={chosenOpt !== null}
+                                onClick={() => handleChooseOption(idx)}
+                                className={`btn-push flex w-full items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition ${stateClass}`}
+                              >
+                                <div className="flex items-center gap-3">
+                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900/5 text-xs font-bold dark:bg-white/10">
+                                    {letter}
+                                  </span>
+                                  <span className="text-sm font-medium sm:text-base">{opt}</span>
+                                </div>
+                                {answerFeedback && isCorrectOpt && (
+                                  <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" />
+                                )}
+                                {answerFeedback && isPicked && !answerFeedback.is_correct && (
+                                  <XCircle className="h-5 w-5 shrink-0 text-rose-500" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {answerFeedback && (
+                          <div
+                            className={`animate-fade-scale rounded-2xl border p-4 ${
+                              answerFeedback.is_correct
+                                ? "border-emerald-500/30 bg-emerald-500/10"
+                                : "border-amber-500/30 bg-amber-500/10"
+                            }`}
+                          >
+                            <div className="mb-1.5 flex items-center justify-between text-xs font-bold">
+                              <span
+                                className={
+                                  answerFeedback.is_correct
+                                    ? "text-emerald-700 dark:text-emerald-300"
+                                    : "text-amber-700 dark:text-amber-300"
+                                }
+                              >
+                                {answerFeedback.is_correct
+                                  ? "To'g'ri javob!"
+                                  : "Xato — xatolar daftariga qo'shildi"}
+                              </span>
+                              <span className="rounded-full bg-white/80 px-2 py-0.5 text-slate-900 dark:bg-black/30 dark:text-white">
+                                +{answerFeedback.xp_gain} XP
+                              </span>
+                            </div>
+                            {answerFeedback.explanation && (
+                              <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300 sm:text-sm">
+                                {answerFeedback.explanation}
+                              </p>
+                            )}
+                            <button
+                              type="button"
+                              onClick={handleNextQuestion}
+                              className="btn-push mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-slate-950 px-4 py-2.5 text-sm font-bold text-white dark:bg-white dark:text-slate-950"
+                            >
+                              {qIdx + 1 >= quizSession.questions.length
+                                ? "Natijani ko'rish"
+                                : "Keyingi savol"}
+                              <ChevronRight className="h-4 w-4" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </>
+              ) : (
+                /* QUIZ SUMMARY */
+                <div className="space-y-5 py-4 text-center">
+                  <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-500/20 to-sky-500/20 text-amber-500">
+                    <Trophy className="h-8 w-8" />
+                  </div>
+                  <div>
+                    <h2 className="text-2xl font-bold text-slate-950 dark:text-white">
+                      {quizScore} / {quizSession.questions.length} to'g'ri
+                    </h2>
+                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                      Aniqlik: {Math.round((quizScore / quizSession.questions.length) * 100)}% · +{quizXp} XP olindi
+                    </p>
+                  </div>
+
+                  {profile && (
+                    <div className="mx-auto grid max-w-md grid-cols-2 gap-3 text-left">
+                      <div className="ed-card rounded-2xl p-3.5">
+                        <span className="text-[11px] font-semibold text-slate-500">CEFR Baho</span>
+                        <p className="mt-0.5 text-sm font-bold text-slate-950 dark:text-white">
+                          {profile.cefr}
+                        </p>
+                      </div>
+                      <div className="ed-card rounded-2xl p-3.5">
+                        <span className="text-[11px] font-semibold text-slate-500">Taxminiy IELTS</span>
+                        <p className="mt-0.5 text-sm font-bold text-sky-600 dark:text-sky-400">
+                          {profile.ielts_band}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {quizWrongTopics.length > 0 && (
+                    <div className="mx-auto max-w-md rounded-2xl border border-amber-500/25 bg-amber-500/10 p-3.5 text-left text-xs">
+                      <p className="font-bold text-amber-700 dark:text-amber-300">
+                        Kuchaytirish kerak bo'lgan mavzular:
+                      </p>
+                      <p className="mt-1 text-slate-700 dark:text-slate-300">
+                        {quizWrongTopics.join(" · ")}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="mx-auto flex max-w-md flex-wrap gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => launchQuiz("errors")}
+                      className="btn-push flex-1 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-bold text-rose-700 dark:text-rose-300"
+                    >
+                      Xatolarni qayta yechish
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuizSession(null)}
+                      className="btn-push flex-1 rounded-2xl bg-slate-950 px-4 py-3 text-xs font-bold text-white dark:bg-white dark:text-slate-950"
+                    >
+                      Bosh menyuga qaytish
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        ) : (
+          /* MAIN MINI APP TABS */
+          <>
+            {tab === "home" && data && profile && (
+              <div className="space-y-4">
+                {/* Hero Profile Glass Card */}
+                <section className="glass-panel glass-shine relative overflow-hidden rounded-3xl p-5 sm:p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-900/10 bg-white/80 px-2.5 py-1 text-[11px] font-bold text-slate-700 dark:border-white/10 dark:bg-white/10 dark:text-slate-200">
+                        <Crown className="h-3.5 w-3.5 text-amber-500" />
+                        {profile.rank_badge}
+                      </div>
+                      <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-slate-950 dark:text-white">
+                        Salom, {profile.first_name}!
+                      </h1>
+                      <p className="mt-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Reyting #{profile.rank_pos} / {profile.total_users} · {data.stats.total_questions} ta C1/IELTS savol
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl border border-sky-500/20 bg-sky-500/10 px-3.5 py-2 text-right">
+                      <span className="text-[10px] font-bold tracking-wider uppercase text-sky-700 dark:text-sky-300">
+                        Taxminiy Natija
+                      </span>
+                      <p className="text-base font-extrabold text-slate-950 dark:text-white">
+                        {profile.ielts_band}
+                      </p>
+                      <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        {profile.cefr}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* XP tier bar */}
+                  <div className="mt-4">
+                    <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                      <span>Keyingi daraja: {tier.label}</span>
+                      <span>
+                        {profile.xp} / {tier.max} XP
+                      </span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded-full bg-slate-900/10 dark:bg-white/10">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-amber-500 via-orange-400 to-sky-500 transition-all duration-500"
+                        style={{ width: `${tierPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Stat pills */}
+                  <div className="mt-4 grid grid-cols-3 gap-2.5">
+                    <div className="ed-card rounded-2xl p-3">
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Aniqlik</p>
+                      <p className="mt-0.5 text-base font-bold">{profile.accuracy_pct}%</p>
+                    </div>
+                    <div className="ed-card rounded-2xl p-3">
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Xatolar</p>
+                      <p className="mt-0.5 text-base font-bold text-rose-500">
+                        {profile.pending_errors} ta
+                      </p>
+                    </div>
+                    <div className="ed-card rounded-2xl p-3">
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">SRS So'zlar</p>
+                      <p className="mt-0.5 text-base font-bold text-emerald-500">
+                        {profile.srs_mastered}/{data.stats.srs_total}
+                      </p>
+                    </div>
+                  </div>
+                </section>
+
+                {/* 4 Sprint Modes */}
+                <section className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => launchQuiz("smart")}
+                    className="glass-panel btn-push group rounded-3xl p-4 text-left transition hover:-translate-y-0.5"
+                  >
+                    <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-500">
+                      <Brain className="h-5 w-5" />
+                    </div>
+                    <h3 className="mt-3 text-sm font-bold text-slate-950 dark:text-white">
+                      Smart Adaptive
+                    </h3>
+                    <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                      Zaif mavzu va xatolarga mos 10 savol
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => launchQuiz("daily10")}
+                    className="glass-panel btn-push group rounded-3xl p-4 text-left transition hover:-translate-y-0.5"
+                  >
+                    <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-500">
+                      <Zap className="h-5 w-5" />
+                    </div>
+                    <h3 className="mt-3 text-sm font-bold text-slate-950 dark:text-white">
+                      Kunlik 10 Sprint
+                    </h3>
+                    <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                      3 daqiqalik tezkor grammatika & C1
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => launchQuiz("diag20")}
+                    className="glass-panel btn-push group rounded-3xl p-4 text-left transition hover:-translate-y-0.5"
+                  >
+                    <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-500">
+                      <Award className="h-5 w-5" />
+                    </div>
+                    <h3 className="mt-3 text-sm font-bold text-slate-950 dark:text-white">
+                      Diagnostic 20
+                    </h3>
+                    <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                      CEFR va IELTS Band aniqlash testi
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => launchQuiz("marathon50")}
+                    className="glass-panel btn-push group rounded-3xl p-4 text-left transition hover:-translate-y-0.5"
+                  >
+                    <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-500">
+                      <Trophy className="h-5 w-5" />
+                    </div>
+                    <h3 className="mt-3 text-sm font-bold text-slate-950 dark:text-white">
+                      Marafon 50
+                    </h3>
+                    <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                      Katta imtihon chidamlilik sinovi
+                    </p>
+                  </button>
+                </section>
+
+                {/* 6 English Skill Tracks + Units */}
+                <section className="space-y-2.5">
+                  <div className="flex items-center justify-between px-1">
+                    <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Yo'nalishlar & Modullar
+                    </h2>
+                    <span className="text-xs font-semibold text-slate-500">
+                      {data.categories.length} ta bo'lim
+                    </span>
+                  </div>
+
+                  {data.categories.map((cat) => {
+                    const isOpen = openCatId === cat.id;
+                    return (
+                      <div key={cat.id} className="glass-panel overflow-hidden rounded-3xl">
+                        <button
+                          type="button"
+                          onClick={() => setOpenCatId(isOpen ? null : cat.id)}
+                          className="flex w-full items-center justify-between gap-3 p-4 text-left"
+                        >
+                          <div className="min-w-0">
+                            <h3 className="truncate text-sm font-bold text-slate-950 dark:text-white">
+                              {cat.title}
+                            </h3>
+                            <p className="mt-0.5 line-clamp-1 text-xs text-slate-500 dark:text-slate-400">
+                              {cat.description}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="rounded-xl bg-slate-900/5 px-2.5 py-1 text-[11px] font-bold dark:bg-white/10">
+                              {cat.q_count} savol
+                            </span>
+                            <ChevronDown
+                              className={`h-4 w-4 text-slate-400 transition-transform ${
+                                isOpen ? "rotate-180" : ""
+                              }`}
+                            />
+                          </div>
+                        </button>
+
+                        {isOpen && (
+                          <div className="space-y-2 border-t border-slate-900/10 px-4 pt-2 pb-4 dark:border-white/10">
+                            {cat.units.map((u) => (
+                              <div
+                                key={u.id}
+                                className="ed-card flex items-center justify-between gap-3 rounded-2xl p-3"
+                              >
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs font-bold text-slate-900 dark:text-white sm:text-sm">
+                                    {u.title.startsWith("Unit") ? u.title : `Unit ${u.unit_number} · ${u.title}`}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">{u.q_count} ta savol</p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => launchQuiz("unit", u.id)}
+                                  className="btn-push inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-950 px-3 py-1.5 text-xs font-bold text-white dark:bg-white dark:text-slate-950"
+                                >
+                                  <Play className="h-3 w-3" />
+                                  Yechish
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </section>
+              </div>
+            )}
+
+            {tab === "errors" && (
+              <section className="space-y-4">
+                <div className="glass-panel rounded-3xl p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-lg font-bold text-slate-950 dark:text-white">
+                        Xatolar Laboratoriyasi
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Testda xato qilgan savollaringiz avtomatik shu yerda to'planadi. Qayta to'g'ri yechsangiz, o'chiriladi.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!errorItems.length}
+                        onClick={() => launchQuiz("errors")}
+                        className="btn-push inline-flex items-center gap-1.5 rounded-2xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white disabled:opacity-40"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Xatolarni yechish ({errorItems.length})
+                      </button>
+                      {errorItems.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearErrors}
+                          className="btn-push rounded-2xl border border-slate-900/10 bg-white/75 px-3 py-2 text-xs font-semibold text-slate-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+                        >
+                          Tozalash
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {errorsLoading ? (
+                  <div className="glass-panel rounded-3xl p-8 text-center text-xs text-slate-500">
+                    Xatolar yuklanmoqda...
+                  </div>
+                ) : errorItems.length === 0 ? (
+                  <div className="glass-panel rounded-3xl p-8 text-center">
+                    <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-500" />
+                    <h3 className="mt-2 text-base font-bold">Xatolar daftari toza!</h3>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Hozircha qayta ishlashga muhtoj xato topilmadi.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {errorItems.map((item, idx) => (
+                      <div key={item.id ?? idx} className="glass-panel rounded-3xl p-4">
+                        <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-bold">
+                          <span className="rounded-full bg-rose-500/10 px-2.5 py-0.5 text-rose-600 dark:text-rose-300">
+                            {item.topic_label || "Grammar"}
+                          </span>
+                          <span className="text-slate-500">{item.wrong_count || 1} marta xato</span>
+                        </div>
+                        <p className="text-sm font-semibold text-slate-950 dark:text-white">
+                          {item.prompt}
+                        </p>
+                        <p className="mt-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          To'g'ri javob: {item.options[item.correct_index]}
+                        </p>
+                        {item.explanation && (
+                          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                            {item.explanation}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {tab === "vocab" && (
+              <section className="space-y-4">
+                {/* Sub-tabs */}
+                <div className="glass-panel flex gap-1.5 rounded-2xl p-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setVocabSubTab("srs")}
+                    className={`flex-1 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                      vocabSubTab === "srs"
+                        ? "bg-slate-950 text-white dark:bg-white dark:text-slate-950"
+                        : "text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    SRS Karta ({dueSrsCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVocabSubTab("dict")}
+                    className={`flex-1 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                      vocabSubTab === "dict"
+                        ? "bg-slate-950 text-white dark:bg-white dark:text-slate-950"
+                        : "text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    Jonli Lug'at
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVocabSubTab("cards")}
+                    className={`flex-1 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                      vocabSubTab === "cards"
+                        ? "bg-slate-950 text-white dark:bg-white dark:text-slate-950"
+                        : "text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    Idioms ({cards.length})
+                  </button>
+                </div>
+
+                {vocabSubTab === "srs" && currentSrs && (
+                  <div className="space-y-4">
+                    <div className="perspective-1000">
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSrsFlipped((f) => !f)}
+                        onKeyDown={(e) => e.key === "Enter" && setSrsFlipped((f) => !f)}
+                        className={`preserve-3d relative min-h-[260px] w-full cursor-pointer transition-transform duration-500 ${
+                          srsFlipped ? "rotate-y-180" : ""
+                        }`}
+                      >
+                        {/* Front of SRS card */}
+                        <div className="backface-hidden glass-panel absolute inset-0 flex flex-col justify-between rounded-3xl p-6">
+                          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                            <span>{currentSrs.unit_title}</span>
+                            <span>
+                              Karta {srsIndex + 1}/{srsWords.length} · Mastery {currentSrs.mastery_level}/4
+                            </span>
+                          </div>
+                          <div className="my-auto text-center">
+                            <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                              {currentSrs.part_of_speech}
+                            </span>
+                            <h3 className="mt-2 text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+                              {currentSrs.word}
+                            </h3>
+                            <p className="mt-1 font-mono text-sm text-sky-600 dark:text-sky-400">
+                              {currentSrs.ipa}
+                            </p>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] text-slate-400">
+                              Tarjimani ko'rish uchun bosing
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void playAudio(currentSrs.word, `srs-${currentSrs.id}`);
+                              }}
+                              className="btn-push inline-flex items-center gap-1.5 rounded-xl bg-slate-950 px-3 py-1.5 text-xs font-bold text-white dark:bg-white dark:text-slate-950"
+                            >
+                              <SoundWave active={speakingKey === `srs-${currentSrs.id}`} />
+                              Talaffuz
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Back of SRS card */}
+                        <div className="backface-hidden rotate-y-180 glass-panel absolute inset-0 flex flex-col justify-between rounded-3xl p-6">
+                          <div className="flex items-center justify-between text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                            <span>O'zbekcha ma'nosi</span>
+                            <RotateCcw className="h-4 w-4" />
+                          </div>
+                          <div className="space-y-2.5">
+                            <h3 className="text-2xl font-bold text-slate-950 dark:text-white">
+                              {currentSrs.translation_uz}
+                            </h3>
+                            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                              {currentSrs.definition_en}
+                            </p>
+                            <div className="ed-card rounded-2xl p-3 text-xs">
+                              <p className="font-semibold text-slate-900 dark:text-white">
+                                "{currentSrs.example_en}"
+                              </p>
+                              <p className="mt-1 text-slate-500">{currentSrs.example_uz}</p>
+                            </div>
+                          </div>
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void playAudio(currentSrs.example_en, `ex-${currentSrs.id}`);
+                              }}
+                              className="btn-push inline-flex items-center gap-1.5 rounded-xl border border-slate-900/10 bg-white/80 px-3 py-1.5 text-xs font-semibold dark:border-white/10 dark:bg-white/10"
+                            >
+                              <SoundWave active={speakingKey === `ex-${currentSrs.id}`} />
+                              Misolni eshitish
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleSrsAction(false)}
+                        className="btn-push glass-panel flex items-center justify-center gap-2 rounded-2xl py-3.5 text-xs font-bold text-amber-600 dark:text-amber-400"
+                      >
+                        <RefreshCw className="h-4 w-4" />
+                        Qayta ko'raman (+3 XP)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSrsAction(true)}
+                        className="btn-push flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-3.5 text-xs font-bold text-white"
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        Yodladim (+10 XP)
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {vocabSubTab === "dict" && (
+                  <div className="space-y-3">
+                    <form onSubmit={handleDictSearch} className="glass-panel flex gap-2 rounded-2xl p-2">
+                      <input
+                        type="text"
+                        value={dictQuery}
+                        onChange={(e) => setDictQuery(e.target.value)}
+                        placeholder="So'z kiriting (masalan: ubiquitous, resilient)..."
+                        className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={dictLoading}
+                        className="btn-push inline-flex items-center gap-1.5 rounded-xl bg-slate-950 px-4 py-2 text-xs font-bold text-white dark:bg-white dark:text-slate-950"
+                      >
+                        <Search className="h-3.5 w-3.5" />
+                        {dictLoading ? "Qidirilmoqda..." : "Qidirish"}
+                      </button>
+                    </form>
+
+                    {dictResult && (
+                      <div className="glass-panel space-y-3 rounded-3xl p-5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-xl font-extrabold text-slate-950 dark:text-white">
+                              {dictResult.lookup.word}
+                            </h3>
+                            {dictResult.lookup.ipa && (
+                              <p className="font-mono text-xs text-sky-600 dark:text-sky-400">
+                                {dictResult.lookup.ipa}
+                              </p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => playAudio(dictResult.lookup.word, "dict-main")}
+                            className="btn-push inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white"
+                          >
+                            <SoundWave active={speakingKey === "dict-main"} />
+                            UK Audio
+                          </button>
+                        </div>
+
+                        {dictResult.lookup.found && dictResult.lookup.meanings?.length ? (
+                          <div className="space-y-2">
+                            {dictResult.lookup.meanings.map((m, i) => (
+                              <div key={i} className="ed-card rounded-2xl p-3 text-xs">
+                                <span className="font-bold uppercase text-amber-600 dark:text-amber-400">
+                                  {m.pos}
+                                </span>
+                                <p className="mt-1 text-slate-800 dark:text-slate-200">{m.definition}</p>
+                                {m.example && (
+                                  <p className="mt-1 italic text-slate-500">"{m.example}"</p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500">
+                            Onlayn lug'atdan aniq ta'rif topilmadi, lekin talaffuz audio tayyor.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {vocabSubTab === "cards" && (
+                  <div className="space-y-3">
+                    <div className="glass-panel space-y-2.5 rounded-2xl p-3">
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { id: "all", label: "Barchasi" },
+                          { id: "idiom", label: "Idioms" },
+                          { id: "phrasal", label: "Phrasal Verbs" },
+                          { id: "nuance", label: "So'z farqlari" },
+                        ].map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => {
+                              setCardKind(f.id);
+                              void loadCardsAndSrs(f.id, cardQuery);
+                            }}
+                            className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                              cardKind === f.id
+                                ? "bg-amber-500 text-slate-950"
+                                : "bg-slate-900/5 text-slate-600 dark:bg-white/10 dark:text-slate-300"
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        value={cardQuery}
+                        onChange={(e) => {
+                          setCardQuery(e.target.value);
+                          void loadCardsAndSrs(cardKind, e.target.value);
+                        }}
+                        placeholder="Ibora yoki tarjima qidiring..."
+                        className="w-full rounded-xl border border-slate-900/10 bg-white/70 px-3 py-2 text-xs outline-none dark:border-white/10 dark:bg-white/[0.05]"
+                      />
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {cards.map((c) => (
+                        <div key={c.id} className="glass-panel flex flex-col justify-between rounded-3xl p-4">
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                                  {c.kind}
+                                </span>
+                                <h4 className="mt-0.5 text-sm font-bold text-slate-950 dark:text-white">
+                                  {c.term_en}
+                                </h4>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => playAudio(c.term_en, `card-${c.id}`)}
+                                className="btn-push flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900/5 text-slate-700 dark:bg-white/10 dark:text-slate-200"
+                              >
+                                <SoundWave active={speakingKey === `card-${c.id}`} />
+                              </button>
+                            </div>
+                            <p className="mt-1.5 text-xs font-semibold text-sky-600 dark:text-sky-400">
+                              {c.short_uz}
+                            </p>
+                            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                              {c.explanation_uz}
+                            </p>
+                          </div>
+                          {c.example_en && (
+                            <p className="mt-2.5 border-t border-slate-900/5 pt-2 text-[11px] italic text-slate-500 dark:border-white/10">
+                              "{c.example_en}"
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {tab === "studio" && data && (
+              <section className="space-y-4">
+                {/* PDF Guides */}
+                <div className="glass-panel rounded-3xl p-5">
+                  <div className="mb-3 flex items-center gap-2">
+                    <FileText className="h-5 w-5 text-amber-500" />
+                    <h2 className="text-base font-bold text-slate-950 dark:text-white">
+                      PDF Qo'llanmalar Kutubxonasi
+                    </h2>
+                  </div>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {PDF_GUIDES.map((g) => (
+                      <a
+                        key={g.kind}
+                        href={`/api/miniapp/pdf/${g.kind}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="ed-card btn-push flex items-center justify-between gap-3 rounded-2xl p-3.5 transition hover:border-amber-500/40"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold text-slate-950 dark:text-white sm:text-sm">
+                            {g.title}
+                          </p>
+                          <p className="mt-0.5 truncate text-[11px] text-slate-500">{g.subtitle}</p>
+                        </div>
+                        <span className="shrink-0 rounded-xl bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                          {g.badge} ⬇
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Custom Quiz Creator */}
+                <div className="glass-panel space-y-4 rounded-3xl p-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <FileSpreadsheet className="h-5 w-5 text-sky-500" />
+                      <h2 className="text-base font-bold text-slate-950 dark:text-white">
+                        Test Yaratish Studiyasi
+                      </h2>
+                    </div>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".docx,.xlsx,.txt,.csv,.pdf"
+                      className="hidden"
+                      onChange={handleFileUpload}
+                    />
+                    <button
+                      type="button"
+                      disabled={studioBusy}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="btn-push inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      Word/Excel/PDF
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleCreateCustomFromText} className="space-y-2.5">
+                    <input
+                      type="text"
+                      value={customTitle}
+                      onChange={(e) => setCustomTitle(e.target.value)}
+                      placeholder="Test nomi (masalan: Unit 7 Irregular Verbs)"
+                      className="w-full rounded-2xl border border-slate-900/10 bg-white/75 px-3.5 py-2.5 text-xs outline-none dark:border-white/10 dark:bg-white/[0.05]"
+                    />
+                    <textarea
+                      rows={4}
+                      value={customRawText}
+                      onChange={(e) => setCustomRawText(e.target.value)}
+                      placeholder={`Matndan tez test yasash:\nHad I known, I ___ earlier. | would come | would have come* | came | will come\nHardly ___ arrived when it rained. | did he | had he* | he had | was he`}
+                      className="w-full rounded-2xl border border-slate-900/10 bg-white/75 p-3.5 text-xs outline-none dark:border-white/10 dark:bg-white/[0.05]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={studioBusy || !customRawText.trim()}
+                      className="btn-push flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-950 py-3 text-xs font-bold text-white disabled:opacity-40 dark:bg-white dark:text-slate-950"
+                    >
+                      <Plus className="h-4 w-4" />
+                      {studioBusy ? "Yaratilmoqda..." : "Matndan Quiz Yaratish"}
+                    </button>
+                  </form>
+
+                  {/* Saved Custom Quizzes */}
+                  <div className="space-y-2 pt-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Mening Testlarim ({data.custom_quizzes.length})
+                    </h3>
+                    {data.custom_quizzes.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        Hali shaxsiy test yaratilmagan. Yuqoridan fayl yuklang yoki savol matnini kiriting.
+                      </p>
+                    ) : (
+                      data.custom_quizzes.map((qz) => (
+                        <div
+                          key={qz.id}
+                          className="ed-card flex items-center justify-between gap-2 rounded-2xl p-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-slate-950 dark:text-white">
+                              {qz.title}
+                            </p>
+                            <p className="text-[11px] text-slate-500">{qz.question_count} ta savol</p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => launchQuiz("custom", qz.id)}
+                              className="btn-push rounded-xl bg-slate-950 px-3 py-1.5 text-xs font-bold text-white dark:bg-white dark:text-slate-950"
+                            >
+                              Yechish
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomQuiz(qz.id)}
+                              className="btn-push rounded-xl border border-rose-500/20 bg-rose-500/10 p-1.5 text-rose-500"
+                              aria-label="O'chirish"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {tab === "radar" && data && profile && (
+              <section className="space-y-4">
+                {/* Topic Radar */}
+                <div className="glass-panel rounded-3xl p-5">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-950 dark:text-white">
+                        Mavzular Radari
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Eng past foizli mavzudan yuqoriga tartiblangan
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => launchQuiz("smart")}
+                      className="btn-push rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white"
+                    >
+                      Smart Mashq
+                    </button>
+                  </div>
+
+                  {profile.topic_radar.length === 0 ? (
+                    <p className="rounded-2xl bg-slate-900/5 p-4 text-xs text-slate-500 dark:bg-white/5">
+                      Hali statistika yig'ilmadi. Birinchi testni yeching!
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {profile.topic_radar.map((tr) => {
+                        const barColor =
+                          tr.pct >= 75
+                            ? "bg-emerald-500"
+                            : tr.pct >= 55
+                              ? "bg-amber-500"
+                              : "bg-rose-500";
+                        return (
+                          <div key={tr.topic_label} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs font-semibold">
+                              <span className="truncate pr-2">{tr.topic_label}</span>
+                              <span>
+                                {tr.pct}% ({tr.correct_cnt}/{tr.total_cnt})
+                              </span>
+                            </div>
+                            <div className="h-2 overflow-hidden rounded-full bg-slate-900/10 dark:bg-white/10">
+                              <div
+                                className={`h-full rounded-full ${barColor}`}
+                                style={{ width: `${Math.max(5, tr.pct)}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Top 10 Leaderboard */}
+                <div className="glass-panel rounded-3xl p-5">
+                  <div className="mb-3 flex items-center gap-2">
+                    <Trophy className="h-5 w-5 text-amber-500" />
+                    <h2 className="text-base font-bold text-slate-950 dark:text-white">
+                      Top 10 Reyting
+                    </h2>
+                  </div>
+                  <div className="space-y-2">
+                    {data.leaderboard.map((row) => (
+                      <div
+                        key={row.tg_id}
+                        className={`ed-card flex items-center justify-between gap-3 rounded-2xl p-3 ${
+                          row.is_me ? "border-amber-500/50 bg-amber-500/10" : ""
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-slate-900/5 text-xs font-extrabold dark:bg-white/10">
+                            {row.rank <= 3 ? ["🥇", "🥈", "🥉"][row.rank - 1] : row.rank}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-slate-950 dark:text-white">
+                              {row.first_name} {row.is_me ? "(Siz)" : ""}
+                            </p>
+                            <p className="truncate text-[11px] text-slate-500">
+                              {row.rank_badge} · {row.ielts_band}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <p className="text-xs font-extrabold text-amber-600 dark:text-amber-400">
+                            {row.is_me ? profile.xp : row.xp} XP
+                          </p>
+                          <p className="text-[10px] text-slate-500">🔥 {row.streak_days}d</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Bottom Floating Glass Navigation Dock */}
+      {!quizSession && (
+        <nav className="fixed inset-x-0 bottom-3 z-40 px-3">
+          <div className="glass-panel mx-auto flex max-w-md items-center justify-between gap-1 rounded-3xl p-1.5">
+            {[
+              { id: "home" as MiniTab, label: "Mashq", icon: Layers },
+              {
+                id: "errors" as MiniTab,
+                label: "Xatolar",
+                icon: AlertTriangle,
+                badge: profile?.pending_errors || 0,
+              },
+              { id: "vocab" as MiniTab, label: "Lug'at", icon: BookOpen },
+              { id: "studio" as MiniTab, label: "Yaratish", icon: FileText },
+              { id: "radar" as MiniTab, label: "Radar", icon: BarChart3 },
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("light");
+                    setTab(item.id);
+                  }}
+                  className={`relative flex flex-1 flex-col items-center gap-0.5 rounded-2xl px-2 py-2 text-[11px] font-bold transition ${
+                    active
+                      ? "bg-slate-950 text-white shadow-sm dark:bg-white dark:text-slate-950"
+                      : "text-slate-600 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white"
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{item.label}</span>
+                  {Boolean(item.badge) && (
+                    <span className="absolute top-1 right-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-extrabold text-white">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+    </div>
+  );
+};

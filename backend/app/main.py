@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import secrets
+import time
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+
+from aiogram.types import Update
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .bot.config import get_bot_settings
+from .bot.db import init_bot_tables
+from .bot.handlers import create_bot_and_dispatcher, setup_bot_profile
+from .bot.seed_banks import seed_bot_banks
+from .config import FRONTEND_DIST_DIR
+from .database import init_db
+from .routers import admin, auth, courses, dictionary, exams, miniapp, search
+from .seed import seed_database
+
+logger = logging.getLogger("linguapeak.api")
+STARTED_AT = time.time()
+
+
+def _should_use_webhook(settings) -> bool:
+    return bool(settings.token and settings.webhook_base_url.lower().startswith("https://"))
+
+
+def _should_poll_inside_web(settings) -> bool:
+    return bool(
+        settings.token
+        and not _should_use_webhook(settings)
+        and os.environ.get("RUN_BOT_IN_WEB", "false").lower() == "true"
+    )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    seed_database()
+    init_bot_tables()
+    seed_bot_banks()
+
+    settings = get_bot_settings()
+    app.state.bot = None
+    app.state.dp = None
+    polling_task: asyncio.Task | None = None
+
+    if _should_use_webhook(settings):
+        try:
+            bot, dp = create_bot_and_dispatcher(settings)
+            webhook_url = f"{settings.webhook_base_url}/api/telegram/webhook"
+            await bot.set_webhook(
+                url=webhook_url,
+                secret_token=settings.webhook_secret,
+                drop_pending_updates=False,
+                allowed_updates=dp.resolve_used_update_types(),
+            )
+            await setup_bot_profile(bot, settings)
+            app.state.bot = bot
+            app.state.dp = dp
+            logger.info("Telegram Webhook ulandi: %s", webhook_url)
+        except Exception:
+            logger.exception("Telegram Webhook ulashda xato")
+    elif _should_poll_inside_web(settings):
+        bot, dp = create_bot_and_dispatcher(settings)
+        await bot.delete_webhook(drop_pending_updates=False)
+        await setup_bot_profile(bot, settings)
+        app.state.bot = bot
+        app.state.dp = dp
+        polling_task = asyncio.create_task(
+            dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+        )
+        logger.info("Telegram Bot polling FastAPI ichida ishga tushdi")
+
+    try:
+        yield
+    finally:
+        if polling_task:
+            polling_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await polling_task
+        if app.state.bot is not None:
+            with suppress(Exception):
+                await app.state.bot.session.close()
+
+
+app = FastAPI(
+    title="Zulayxo English Pro API",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+cors_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "capacitor://localhost",
+    "https://localhost",
+    "http://localhost",
+]
+for env_origin in (os.environ.get("RENDER_EXTERNAL_URL"), os.environ.get("PUBLIC_WEB_URL")):
+    if env_origin and env_origin.strip():
+        cors_origins.append(env_origin.strip().rstrip("/"))
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(dict.fromkeys(cors_origins)),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()"
+    if request.url.path.startswith("/api"):
+        response.headers["X-Frame-Options"] = "DENY"
+    else:
+        response.headers["Content-Security-Policy"] = (
+            "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+        )
+    if request.url.path.startswith("/api/auth"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+app.include_router(auth.router)
+app.include_router(courses.router)
+app.include_router(dictionary.router)
+app.include_router(exams.router)
+app.include_router(miniapp.router)
+app.include_router(search.router)
+app.include_router(admin.router)
+
+
+@app.api_route("/api/health", methods=["GET", "HEAD"])
+def health_check():
+    return {
+        "status": "ok",
+        "service": "linguapeak-api",
+        "uptime_seconds": int(time.time() - STARTED_AT),
+    }
+
+
+@app.api_route("/ping", methods=["GET", "HEAD"])
+def keep_alive_ping():
+    """Ultra-lightweight 0-DB keep-alive endpoint for Render, cron-job.org, UptimeRobot & GitHub Actions."""
+    return {
+        "ok": True,
+        "awake": True,
+        "uptime_seconds": int(time.time() - STARTED_AT),
+    }
+
+
+@app.post("/api/telegram/webhook")
+async def telegram_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
+):
+    settings = get_bot_settings()
+    if not x_telegram_bot_api_secret_token or not secrets.compare_digest(
+        x_telegram_bot_api_secret_token, settings.webhook_secret
+    ):
+        raise HTTPException(status_code=403, detail="Invalid Telegram webhook secret")
+
+    bot = getattr(app.state, "bot", None)
+    dp = getattr(app.state, "dp", None)
+    if bot is None or dp is None:
+        raise HTTPException(status_code=503, detail="Telegram bot runtime inactive")
+
+    payload = await request.json()
+    update = Update.model_validate(payload, context={"bot": bot})
+    await dp.feed_update(bot, update)
+    return {"ok": True}
+
+
+if FRONTEND_DIST_DIR.exists() and (FRONTEND_DIST_DIR / "index.html").exists():
+    assets_dir = FRONTEND_DIST_DIR / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
+        candidate: Path = (FRONTEND_DIST_DIR / full_path).resolve()
+        dist_root = FRONTEND_DIST_DIR.resolve()
+        if full_path and candidate.is_file() and dist_root in candidate.parents:
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))

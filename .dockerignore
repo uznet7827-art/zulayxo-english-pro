@@ -1,0 +1,15 @@
+.git
+.venv
+**/node_modules
+frontend/dist
+frontend/android
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+**/.dev_secret
+**/__pycache__
+.pytest_cache
+backend/tmp_files

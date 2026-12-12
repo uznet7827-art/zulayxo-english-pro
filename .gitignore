@@ -1,0 +1,24 @@
+# Secrets & local env
+.env
+.env.*
+!.env.example
+**/.dev_secret
+
+# Databases & caches
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+tmp_files/
+
+# Frontend / Node
+node_modules/
+frontend/dist/
+android/.gradle/
+android/app/build/
