@@ -183,6 +183,7 @@ def init_bot_tables() -> None:
             );
             """
         )
+        _ensure_column(conn, "bot_units", "rule_uz", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "tg_users", "last_active_day", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "tg_poll_map", "prompt", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "tg_poll_map", "options_json", "TEXT NOT NULL DEFAULT '[]'")
@@ -420,7 +421,7 @@ def list_category_units(cat_id: int) -> list[dict[str, Any]]:
     with db_session() as conn:
         rows = conn.execute(
             """
-            SELECT u.id, u.category_id, u.unit_number, u.title, u.is_free,
+            SELECT u.id, u.category_id, u.unit_number, u.title, u.is_free, u.rule_uz,
                    (SELECT COUNT(*) FROM bot_questions q WHERE q.unit_id = u.id) AS q_count
             FROM bot_units u
             WHERE u.category_id = ?

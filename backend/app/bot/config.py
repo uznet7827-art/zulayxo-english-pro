@@ -52,7 +52,7 @@ def get_bot_settings() -> BotSettings:
     return BotSettings(
         token=os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(),
         bot_username=os.environ.get("BOT_USERNAME", "Zulayxo1eng_bot").strip().lstrip("@"),
-        brand_title=os.environ.get("BOT_BRAND", "Zulayxo English Pro").strip(),
+        brand_title=os.environ.get("BOT_BRAND", "Zulayho Teaches English").strip(),
         admin_chat_ids=admin_ids or (5394928008,),
         required_referrals=max(0, int(os.environ.get("REQUIRED_REFERRALS", "3"))),
         public_web_url=public_web,

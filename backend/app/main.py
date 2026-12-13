@@ -91,7 +91,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Zulayxo English Pro API",
+    title="Zulayho Teaches English API",
     version="1.0.0",
     lifespan=lifespan,
 )

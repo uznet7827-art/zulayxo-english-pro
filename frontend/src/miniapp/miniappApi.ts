@@ -28,6 +28,7 @@ export interface BotUnitItem {
   unit_number: number;
   title: string;
   is_free: number;
+  rule_uz?: string;
   q_count: number;
 }
 
@@ -93,6 +94,8 @@ export interface QuizSessionPayload {
   mode: string;
   source_id: number | null;
   title: string;
+  rule_uz?: string;
+  is_free?: number;
   questions: QuizQuestionItem[];
 }
 

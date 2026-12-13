@@ -226,6 +226,8 @@ def miniapp_get_quiz(
     actor: dict[str, Any] = Depends(resolve_miniapp_actor),
 ) -> dict[str, Any]:
     tg_id = actor["tg_id"]
+    rule_uz = ""
+    is_free = 1
     if mode == "smart":
         title, questions = get_smart_adaptive_questions(tg_id, limit=10)
     elif mode == "diag20":
@@ -243,6 +245,8 @@ def miniapp_get_quiz(
         if not unit:
             raise HTTPException(status_code=404, detail="Unit topilmadi.")
         title = f"{unit['category_title']} · {unit['title']}"
+        rule_uz = unit.get("rule_uz") or ""
+        is_free = int(unit.get("is_free", 1))
         questions = get_bot_unit_questions(source_id)
     elif mode == "custom":
         if source_id is None:
@@ -258,6 +262,8 @@ def miniapp_get_quiz(
         "mode": mode,
         "source_id": source_id,
         "title": title,
+        "rule_uz": rule_uz,
+        "is_free": is_free,
         "questions": questions,
     }
 

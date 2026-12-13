@@ -29,7 +29,7 @@ def test_zulayxo_pro_original_curriculum_srs_errors_and_mp3(tmp_path, monkeypatc
 
         cats = bot_db.list_bot_categories()
         assert len(cats) == 6
-        assert sum(c["q_count"] for c in cats) == 78
+        assert sum(c["q_count"] for c in cats) == 90
         assert all("TKT" not in c["title"] for c in cats)
 
         assert len(bot_db.list_english_cards("all")) == 24

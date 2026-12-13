@@ -32,7 +32,7 @@ from .config import BotSettings, get_bot_settings
 logger = logging.getLogger("linguapeak.bot")
 router = Router()
 
-BRAND_DISPLAY_NAME = "Zulayxo English Pro"
+BRAND_DISPLAY_NAME = "Zulayho Teaches English"
 
 MOTIVATIONS = [
     "\"Har kuni 10 ta Cambridge C1 savoli va 5 ta yangi ibora — 30 kunda nutq va imtihon darajangizni sezilarli oshiradi.\"",

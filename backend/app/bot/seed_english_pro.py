@@ -710,13 +710,15 @@ ENGLISH_PRO_CARDS = [
 
 
 def seed_english_pro_data() -> None:
-    curriculum_version = "fluent_pro_v1"
+    from .general_english_curriculum import GENERAL_ENGLISH_CURRICULUM
+
+    curriculum_version = "zulayho_general_v2"
     with db_session() as conn:
         meta_row = conn.execute(
             "SELECT val FROM bot_meta WHERE key = 'curriculum_v'"
         ).fetchone()
         if not meta_row or meta_row["val"] != curriculum_version:
-            # Cleanly migrate old bot categories & stale topic stats to the original English Pro bank
+            # Cleanly migrate bot categories & units to Zulayho Teaches English 6-level General English
             conn.execute("DELETE FROM bot_questions")
             conn.execute("DELETE FROM bot_units")
             conn.execute("DELETE FROM bot_categories")
@@ -730,7 +732,7 @@ def seed_english_pro_data() -> None:
 
         existing_cats = conn.execute("SELECT COUNT(*) FROM bot_categories").fetchone()[0]
         if existing_cats == 0:
-            for cat in ENGLISH_PRO_CURRICULUM:
+            for cat in GENERAL_ENGLISH_CURRICULUM:
                 cat_id = conn.execute(
                     """
                     INSERT INTO bot_categories (slug, title, description, sort_order)
@@ -742,10 +744,16 @@ def seed_english_pro_data() -> None:
                 for unit in cat["units"]:
                     unit_id = conn.execute(
                         """
-                        INSERT INTO bot_units (category_id, unit_number, title, is_free)
-                        VALUES (?, ?, ?, 1)
+                        INSERT INTO bot_units (category_id, unit_number, title, is_free, rule_uz)
+                        VALUES (?, ?, ?, ?, ?)
                         """,
-                        (cat_id, unit["unit_number"], unit["title"]),
+                        (
+                            cat_id,
+                            unit["unit_number"],
+                            unit["title"],
+                            int(unit.get("is_free", 1)),
+                            unit.get("rule_uz", ""),
+                        ),
                     ).lastrowid
 
                     for prompt, options, correct_index, explanation in unit["questions"]:

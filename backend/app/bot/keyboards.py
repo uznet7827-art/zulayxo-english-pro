@@ -18,7 +18,7 @@ def main_reply_keyboard(miniapp_url: str | None = None) -> ReplyKeyboardMarkup:
     """Clean Zulayxo English Pro studio navigation with optional Telegram Mini App button."""
     rows: list[list[KeyboardButton]] = []
     if miniapp_url and miniapp_url.lower().startswith("https://"):
-        rows.append([KeyboardButton(text="🚀 Zulayxo App (Mini App)", web_app=WebAppInfo(url=miniapp_url))])
+        rows.append([KeyboardButton(text="🚀 Zulayho App (Mini App)", web_app=WebAppInfo(url=miniapp_url))])
     rows.extend([
         [KeyboardButton(text="⚡ Tezkor Mashq (Smart Quiz)")],
         [KeyboardButton(text="🎓 Akademiya (CEFR & IELTS)"), KeyboardButton(text="🧠 Xato Laboratoriyasi")],
@@ -28,7 +28,7 @@ def main_reply_keyboard(miniapp_url: str | None = None) -> ReplyKeyboardMarkup:
         keyboard=rows,
         resize_keyboard=True,
         one_time_keyboard=False,
-        input_field_placeholder="Zulayxo English Pro · bo'lim tanlang...",
+        input_field_placeholder="Zulayho Teaches English · bo'lim tanlang...",
     )
 
 
@@ -37,7 +37,7 @@ def welcome_inline_keyboard(miniapp_url: str | None = None) -> InlineKeyboardMar
     if miniapp_url and miniapp_url.lower().startswith("https://"):
         rows.append([
             InlineKeyboardButton(
-                text="🚀 Zulayxo Mini App (Interaktiv Studiya)",
+                text="🚀 Zulayho Mini App (Interaktiv Studiya)",
                 web_app=WebAppInfo(url=miniapp_url),
             )
         ])

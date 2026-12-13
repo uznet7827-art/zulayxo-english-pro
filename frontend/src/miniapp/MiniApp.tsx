@@ -102,6 +102,7 @@ export const MiniApp: React.FC = () => {
 
   // Active quiz session state
   const [quizSession, setQuizSession] = useState<QuizSessionPayload | null>(null);
+  const [showRule, setShowRule] = useState(false);
   const [qIdx, setQIdx] = useState(0);
   const [chosenOpt, setChosenOpt] = useState<number | null>(null);
   const [answerFeedback, setAnswerFeedback] = useState<{
@@ -223,6 +224,7 @@ export const MiniApp: React.FC = () => {
         return;
       }
       setQuizSession(session);
+      setShowRule(Boolean(session.rule_uz && session.rule_uz.trim().length > 0));
       setQIdx(0);
       setChosenOpt(null);
       setAnswerFeedback(null);
@@ -400,10 +402,10 @@ export const MiniApp: React.FC = () => {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="truncate text-sm font-bold tracking-tight text-slate-950 dark:text-white">
-                  Zulayxo English Pro
+                  Zulayho Teaches English
                 </span>
-                <span className="hidden rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400 sm:inline-block">
-                  Mini App
+                <span className="hidden rounded-full bg-[#D4A843]/20 px-2 py-0.5 text-[10px] font-bold text-[#9A7418] dark:text-[#E7C266] sm:inline-block">
+                  Navy · Gold
                 </span>
               </div>
               <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
@@ -474,7 +476,35 @@ export const MiniApp: React.FC = () => {
                 </span>
               </div>
 
-              {!quizFinished ? (
+              {showRule && quizSession.rule_uz ? (
+                <div className="space-y-4 py-2">
+                  <div className="inline-flex items-center gap-1.5 rounded-full bg-[#D4A843]/20 px-3 py-1 text-xs font-bold text-[#9A7418] dark:text-[#E7C266]">
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Mavzu Qoidasi · {quizSession.is_free === 0 ? "🔒 Premium Dars" : "Bepul Dars"}
+                  </div>
+                  <div className="ed-card rounded-2xl p-4 text-sm leading-relaxed whitespace-pre-line text-slate-800 dark:text-slate-200">
+                    {quizSession.rule_uz}
+                  </div>
+                  <div className="flex flex-wrap gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => playAudio(quizSession.rule_uz || "", "rule-audio")}
+                      className="btn-push inline-flex items-center gap-1.5 rounded-xl border border-slate-900/10 bg-white/80 px-4 py-2.5 text-xs font-bold dark:border-white/10 dark:bg-white/[0.08]"
+                    >
+                      <SoundWave active={speakingKey === "rule-audio"} />
+                      Qoidani eshitish
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowRule(false)}
+                      className="btn-push flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#0F1E3D] px-5 py-2.5 text-xs font-bold text-white dark:bg-[#D4A843] dark:text-slate-950"
+                    >
+                      Testni boshlash ({quizSession.questions.length} savol)
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              ) : !quizFinished ? (
                 <>
                   {/* Progress track */}
                   <div className="mb-5 h-2 overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10">
@@ -850,7 +880,18 @@ export const MiniApp: React.FC = () => {
                                   <p className="truncate text-xs font-bold text-slate-900 dark:text-white sm:text-sm">
                                     {u.title.startsWith("Unit") ? u.title : `Unit ${u.unit_number} · ${u.title}`}
                                   </p>
-                                  <p className="text-[11px] text-slate-500">{u.q_count} ta savol</p>
+                                  <p className="text-[11px] text-slate-500">
+                                    {u.q_count} ta savol ·{" "}
+                                    <span
+                                      className={
+                                        u.is_free === 0
+                                          ? "font-bold text-[#D4A843]"
+                                          : "font-semibold text-emerald-600 dark:text-emerald-400"
+                                      }
+                                    >
+                                      {u.is_free === 0 ? "🔒 Premium" : "Bepul"}
+                                    </span>
+                                  </p>
                                 </div>
                                 <button
                                   type="button"

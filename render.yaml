@@ -13,7 +13,7 @@ services:
       - key: BOT_USERNAME
         value: Zulayxo1eng_bot
       - key: BOT_BRAND
-        value: Zulayxo English Pro
+        value: Zulayho Teaches English
       - key: ADMIN_CHAT_IDS
         value: "5394928008"
       - key: ALLOW_TELEGRAM_PREVIEW_OTP
