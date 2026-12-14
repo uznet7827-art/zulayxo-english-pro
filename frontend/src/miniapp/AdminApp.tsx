@@ -75,6 +75,7 @@ export const AdminApp: React.FC = () => {
   const [tab, setTab] = useState<"lessons" | "users" | "stats">("lessons");
   const [data, setData] = useState<AdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [newCatTitle, setNewCatTitle] = useState("");
   const [newCatDesc, setNewCatDesc] = useState("");
@@ -90,11 +91,14 @@ export const AdminApp: React.FC = () => {
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
+    setErrorMsg(null);
     try {
       const ov = await adminReq<AdminOverview>("/api/admin-app/overview");
       setData(ov);
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Yuklanmadi", "error");
+      const msg = err instanceof Error ? err.message : "Yuklanmadi";
+      setErrorMsg(msg);
+      notify(msg, "error");
     } finally {
       setLoading(false);
     }
@@ -226,6 +230,17 @@ export const AdminApp: React.FC = () => {
         {loading && !data ? (
           <div className="rounded-3xl bg-white p-8 text-center text-sm text-slate-500 shadow-sm">
             Yuklanmoqda...
+          </div>
+        ) : errorMsg && !data ? (
+          <div className="space-y-3 rounded-3xl border border-rose-200 bg-white p-6 text-center shadow-sm">
+            <p className="text-sm font-bold text-rose-600">{errorMsg}</p>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white"
+            >
+              Qayta urinish
+            </button>
           </div>
         ) : data && tab === "lessons" ? (
           <>

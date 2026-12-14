@@ -59,7 +59,10 @@ def resolve_admin_actor(
     if x_telegram_init_data and x_telegram_init_data.strip():
         actor = _verify_telegram_init_data(x_telegram_init_data.strip(), admin_token)
         if actor["tg_id"] not in settings.admin_chat_ids:
-            raise HTTPException(status_code=403, detail="Faqat adminlar kira oladi.")
+            raise HTTPException(
+                status_code=403,
+                detail=f"Faqat adminlar kira oladi (sizning Telegram ID: {actor['tg_id']}).",
+            )
         return actor
 
     client_host = request.client.host if request.client else ""
