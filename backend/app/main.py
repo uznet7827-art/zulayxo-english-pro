@@ -14,13 +14,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .bot.admin_bot import create_admin_bot_and_dispatcher, setup_admin_bot_profile
 from .bot.config import get_bot_settings
 from .bot.db import init_bot_tables
 from .bot.handlers import create_bot_and_dispatcher, inactivity_nudge_worker, setup_bot_profile
 from .bot.seed_banks import seed_bot_banks
 from .config import FRONTEND_DIST_DIR
 from .database import init_db
-from .routers import admin, auth, courses, dictionary, exams, miniapp, search
+from .routers import admin, admin_app, auth, courses, dictionary, exams, miniapp, search
 from .seed import seed_database
 
 logger = logging.getLogger("linguapeak.api")
@@ -49,7 +50,10 @@ async def lifespan(app: FastAPI):
     settings = get_bot_settings()
     app.state.bot = None
     app.state.dp = None
+    app.state.admin_bot = None
+    app.state.admin_dp = None
     polling_task: asyncio.Task | None = None
+    admin_polling_task: asyncio.Task | None = None
 
     if _should_use_webhook(settings):
         try:
@@ -78,6 +82,28 @@ async def lifespan(app: FastAPI):
         )
         logger.info("Telegram Bot polling FastAPI ichida ishga tushdi")
 
+    admin_bundle = create_admin_bot_and_dispatcher()
+    if admin_bundle:
+        abot, adp = admin_bundle
+        app.state.admin_bot = abot
+        app.state.admin_dp = adp
+        if _should_use_webhook(settings):
+            with suppress(Exception):
+                await abot.set_webhook(
+                    url=f"{settings.webhook_base_url}/api/telegram/admin-webhook",
+                    secret_token=settings.webhook_secret,
+                    drop_pending_updates=False,
+                    allowed_updates=adp.resolve_used_update_types(),
+                )
+                await setup_admin_bot_profile(abot)
+        elif _should_poll_inside_web(settings):
+            with suppress(Exception):
+                await abot.delete_webhook(drop_pending_updates=False)
+                await setup_admin_bot_profile(abot)
+                admin_polling_task = asyncio.create_task(
+                    adp.start_polling(abot, allowed_updates=adp.resolve_used_update_types())
+                )
+
     nudge_task: asyncio.Task | None = None
     if app.state.bot is not None:
         nudge_task = asyncio.create_task(inactivity_nudge_worker(app.state.bot))
@@ -93,6 +119,13 @@ async def lifespan(app: FastAPI):
             polling_task.cancel()
             with suppress(asyncio.CancelledError):
                 await polling_task
+        if admin_polling_task:
+            admin_polling_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await admin_polling_task
+        if app.state.admin_bot is not None:
+            with suppress(Exception):
+                await app.state.admin_bot.session.close()
         if app.state.bot is not None:
             with suppress(Exception):
                 await app.state.bot.session.close()
@@ -150,6 +183,7 @@ app.include_router(exams.router)
 app.include_router(miniapp.router)
 app.include_router(search.router)
 app.include_router(admin.router)
+app.include_router(admin_app.router)
 
 
 @app.api_route("/api/health", methods=["GET", "HEAD"])
@@ -190,6 +224,26 @@ async def telegram_webhook(
     payload = await request.json()
     update = Update.model_validate(payload, context={"bot": bot})
     await dp.feed_update(bot, update)
+    return {"ok": True}
+
+
+@app.post("/api/telegram/admin-webhook")
+async def telegram_admin_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
+):
+    settings = get_bot_settings()
+    if not x_telegram_bot_api_secret_token or not secrets.compare_digest(
+        x_telegram_bot_api_secret_token, settings.webhook_secret
+    ):
+        raise HTTPException(status_code=403, detail="Invalid Telegram webhook secret")
+    abot = getattr(request.app.state, "admin_bot", None)
+    adp = getattr(request.app.state, "admin_dp", None)
+    if abot is None or adp is None:
+        return {"ok": False}
+    payload = await request.json()
+    update = Update.model_validate(payload, context={"bot": abot})
+    await adp.feed_update(abot, update)
     return {"ok": True}
 
 

@@ -1475,3 +1475,16 @@ async def cmd_vip(message: Message) -> None:
             )
     else:
         await message.answer("❌ Bunday foydalanuvchi topilmadi.")
+
+
+
+@router.message(Command("ai"))
+async def cmd_ai(message: Message) -> None:
+    from .ai_service import ask_english_ai
+
+    parts = (message.text or "").split(maxsplit=1)
+    q = parts[1].strip() if len(parts) > 1 else ""
+    wait_msg = await message.answer("🤖 O‘ylayapman...")
+    ans = await ask_english_ai(q)
+    with suppress(Exception):
+        await wait_msg.edit_text(ans, parse_mode="HTML")

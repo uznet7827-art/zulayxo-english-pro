@@ -3,6 +3,7 @@ import { AuthModal } from "./components/AuthModal";
 import { CommandSearch } from "./components/CommandSearch";
 import { Layout } from "./components/Layout";
 import { AppProvider, useApp } from "./context/AppContext";
+import { AdminApp } from "./miniapp/AdminApp";
 import { MiniApp } from "./miniapp/MiniApp";
 import { AdminPage } from "./pages/AdminPage";
 import { CoursesPage } from "./pages/CoursesPage";
@@ -13,6 +14,9 @@ import { UnitDetailPage } from "./pages/UnitDetailPage";
 
 const AppContent: React.FC = () => {
   const { route } = useApp();
+  if (window.location.pathname.startsWith("/admin-app")) {
+    return <AdminApp />;
+  }
   const isMiniApp =
     window.location.pathname.startsWith("/miniapp") ||
     new URLSearchParams(window.location.search).get("miniapp") === "1";
