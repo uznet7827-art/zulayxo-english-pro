@@ -184,6 +184,7 @@ def init_bot_tables() -> None:
             """
         )
         _ensure_column(conn, "bot_units", "rule_uz", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "tg_users", "last_nudge_at", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "tg_users", "last_active_day", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "tg_poll_map", "prompt", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "tg_poll_map", "options_json", "TEXT NOT NULL DEFAULT '[]'")
@@ -999,5 +1000,39 @@ def delete_custom_quiz(quiz_id: int, owner_tg_id: int) -> bool:
         res = conn.execute(
             "DELETE FROM custom_quizzes WHERE id = ? AND owner_tg_id = ?",
             (quiz_id, owner_tg_id),
+        )
+        return res.rowcount > 0
+
+
+
+def list_inactive_users_for_nudge(idle_minutes: int = 20, cooldown_hours: int = 6) -> list[dict[str, Any]]:
+    now = int(time.time())
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT tg_id, first_name, xp, streak_days
+            FROM tg_users
+            WHERE tg_id > 0 AND tg_id != 99000001
+              AND strftime('%s', 'now') - strftime('%s', last_active_at) >= ?
+              AND strftime('%s', 'now') - strftime('%s', last_active_at) <= 86400
+              AND (? - COALESCE(last_nudge_at, 0)) >= ?
+            LIMIT 25
+            """,
+            (idle_minutes * 60, now, cooldown_hours * 3600),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def mark_user_nudged(tg_id: int) -> None:
+    now = int(time.time())
+    with db_session() as conn:
+        conn.execute("UPDATE tg_users SET last_nudge_at = ? WHERE tg_id = ?", (now, tg_id))
+
+
+def set_user_vip(tg_id: int, unlocked: bool = True) -> bool:
+    with db_session() as conn:
+        res = conn.execute(
+            "UPDATE tg_users SET vip_unlocked = ? WHERE tg_id = ?",
+            (1 if unlocked else 0, tg_id),
         )
         return res.rowcount > 0

@@ -1417,3 +1417,61 @@ def create_bot_and_dispatcher(settings: BotSettings | None = None) -> tuple[Bot,
     dp = Dispatcher()
     dp.include_router(router)
     return bot, dp
+
+
+
+NUDGE_MESSAGES = [
+    "🌟 <b>{name}</b>, 20 daqiqa tanaffus yetarli! Bugun yana 5 ta savol yechib, ingliz tilini mustahkamlab qo‘ymaymizmi?",
+    "🔥 <b>{name}</b>, sizning <b>{xp} XP</b> natijangiz kutmoqda! Hozir 1 ta qisqa mashq bajarib, darajangizni oshiring.",
+    "🚀 <b>{name}</b>, har kuni oz-ozdan mashq qilish katta natija beradi! Qoidani ko‘rib, 5 ta test yechib ko‘ring.",
+]
+
+
+async def inactivity_nudge_worker(bot: Bot) -> None:
+    """Send a gentle motivational reminder if a learner is inactive for 20+ minutes."""
+    import random
+
+    settings = get_bot_settings()
+    miniapp_url = f"{settings.public_web_url}/miniapp" if settings.is_https_web else None
+    while True:
+        try:
+            await asyncio.sleep(60)
+            users = db.list_inactive_users_for_nudge(idle_minutes=20, cooldown_hours=6)
+            for u in users:
+                msg = random.choice(NUDGE_MESSAGES).format(
+                    name=html.escape(u.get("first_name") or "Do'stim"),
+                    xp=int(u.get("xp") or 0),
+                )
+                with suppress(Exception):
+                    await bot.send_message(
+                        u["tg_id"],
+                        msg,
+                        reply_markup=keyboards.welcome_inline_keyboard(miniapp_url=miniapp_url),
+                        parse_mode="HTML",
+                    )
+                db.mark_user_nudged(u["tg_id"])
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            logger.debug("Inactivity nudge cycle error", exc_info=True)
+
+
+@router.message(Command("vip"))
+async def cmd_vip(message: Message) -> None:
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().lstrip("-").isdigit():
+        await message.answer("Foydalanish: <code>/vip 123456789</code>", parse_mode="HTML")
+        return
+    target_id = int(parts[1].strip())
+    if db.set_user_vip(target_id, unlocked=True):
+        await message.answer(f"✅ <code>{target_id}</code> uchun Premium obuna faollashtirildi!", parse_mode="HTML")
+        with suppress(Exception):
+            await message.bot.send_message(
+                target_id,
+                "👑 Tabriklaymiz! Sizga <b>Zulayho Teaches English Premium</b> obunasi ochildi. Barcha darslar endi ochiq!",
+                parse_mode="HTML",
+            )
+    else:
+        await message.answer("❌ Bunday foydalanuvchi topilmadi.")

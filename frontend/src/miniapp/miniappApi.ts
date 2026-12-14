@@ -14,6 +14,7 @@ export interface MiniAppProfile {
   total_users: number;
   pending_errors: number;
   srs_mastered: number;
+  is_premium?: boolean;
   topic_radar: Array<{
     topic_label: string;
     total_cnt: number;
@@ -96,6 +97,7 @@ export interface QuizSessionPayload {
   title: string;
   rule_uz?: string;
   is_free?: number;
+  locked?: boolean;
   questions: QuizQuestionItem[];
 }
 

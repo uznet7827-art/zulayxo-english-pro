@@ -7,7 +7,7 @@ from ..database import init_db
 from ..seed import seed_database
 from .config import get_bot_settings
 from .db import init_bot_tables
-from .handlers import create_bot_and_dispatcher, setup_bot_profile
+from .handlers import create_bot_and_dispatcher, inactivity_nudge_worker, setup_bot_profile
 from .seed_banks import seed_bot_banks
 
 logging.basicConfig(
@@ -31,7 +31,11 @@ async def run_bot_forever() -> None:
 
     me = await bot.get_me()
     logger.info("Bot ishga tushdi: @%s (id=%s)", me.username, me.id)
-    await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+    nudge_task = asyncio.create_task(inactivity_nudge_worker(bot))
+    try:
+        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+    finally:
+        nudge_task.cancel()
 
 
 if __name__ == "__main__":

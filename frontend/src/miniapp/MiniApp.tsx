@@ -179,13 +179,19 @@ export const MiniApp: React.FC = () => {
   }, [cardKind, cardQuery]);
 
   useEffect(() => {
+    if (!localStorage.getItem("lp_mini_bright_v1")) {
+      localStorage.setItem("lp_mini_bright_v1", "1");
+      if (theme === "dark") {
+        toggleTheme();
+      }
+    }
     const wa = window.Telegram?.WebApp;
     wa?.ready?.();
     wa?.expand?.();
     void loadBootstrap();
     void loadErrors();
     void loadCardsAndSrs("all", "");
-  }, [loadBootstrap, loadErrors, loadCardsAndSrs]);
+  }, [loadBootstrap, loadErrors, loadCardsAndSrs, theme, toggleTheme]);
 
   const playAudio = async (text: string, key: string) => {
     const clean = text.trim();
@@ -214,7 +220,7 @@ export const MiniApp: React.FC = () => {
     triggerHaptic("medium");
     try {
       const session = await miniappApi.startQuiz(mode, sourceId);
-      if (!session.questions.length) {
+      if (!session.locked && !session.questions.length) {
         notify(
           mode === "errors"
             ? "Xatolar daftari bo'sh — ajoyib natija!"
@@ -224,7 +230,7 @@ export const MiniApp: React.FC = () => {
         return;
       }
       setQuizSession(session);
-      setShowRule(Boolean(session.rule_uz && session.rule_uz.trim().length > 0));
+      setShowRule(false);
       setQIdx(0);
       setChosenOpt(null);
       setAnswerFeedback(null);
@@ -386,12 +392,12 @@ export const MiniApp: React.FC = () => {
   const currentSrs = srsWords[srsIndex];
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-[#F3F4F8] pb-28 text-slate-900 transition-colors duration-300 dark:bg-[#090B10] dark:text-slate-100">
-      {/* Ambient background orbs matching LinguaPeak web design */}
+    <div className="relative min-h-screen overflow-x-hidden bg-[#F4F7FF] pb-28 text-slate-900 transition-colors duration-300 dark:bg-[#090B10] dark:text-slate-100">
+      {/* Bright vibrant ambient orbs */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
-        <div className="animate-orb-a absolute -top-32 -left-24 h-[420px] w-[420px] rounded-full bg-amber-300/30 blur-[110px] dark:bg-amber-500/10" />
-        <div className="animate-orb-b absolute top-16 -right-28 h-[440px] w-[440px] rounded-full bg-sky-300/35 blur-[120px] dark:bg-sky-500/12" />
-        <div className="animate-orb-a absolute bottom-0 left-1/3 h-[340px] w-[340px] rounded-full bg-indigo-200/30 blur-[120px] dark:bg-indigo-500/10" />
+        <div className="animate-orb-a absolute -top-32 -left-24 h-[440px] w-[440px] rounded-full bg-sky-400/35 blur-[110px] dark:bg-sky-500/15" />
+        <div className="animate-orb-b absolute top-16 -right-28 h-[460px] w-[460px] rounded-full bg-amber-300/40 blur-[120px] dark:bg-amber-500/12" />
+        <div className="animate-orb-a absolute bottom-0 left-1/3 h-[360px] w-[360px] rounded-full bg-emerald-300/30 blur-[120px] dark:bg-indigo-500/12" />
       </div>
 
       {/* Top floating frosted header */}
@@ -476,36 +482,81 @@ export const MiniApp: React.FC = () => {
                 </span>
               </div>
 
-              {showRule && quizSession.rule_uz ? (
-                <div className="space-y-4 py-2">
-                  <div className="inline-flex items-center gap-1.5 rounded-full bg-[#D4A843]/20 px-3 py-1 text-xs font-bold text-[#9A7418] dark:text-[#E7C266]">
-                    <BookOpen className="h-3.5 w-3.5" />
-                    Mavzu Qoidasi · {quizSession.is_free === 0 ? "🔒 Premium Dars" : "Bepul Dars"}
+              {quizSession.locked ? (
+                <div className="space-y-4 py-4 text-center">
+                  <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-white shadow-lg">
+                    <Crown className="h-8 w-8" />
                   </div>
-                  <div className="ed-card rounded-2xl p-4 text-sm leading-relaxed whitespace-pre-line text-slate-800 dark:text-slate-200">
-                    {quizSession.rule_uz}
+                  <h2 className="text-xl font-extrabold text-slate-950 dark:text-white">
+                    Premium Dars · Qulfda
+                  </h2>
+                  <p className="mx-auto max-w-md text-xs leading-relaxed text-slate-600 dark:text-slate-300 sm:text-sm">
+                    Har bir bo‘limning dastlabki <b>2 ta darsi mutlaqo bepul</b>. 3-dars va barcha C1/Listening Premium darslarni ochish uchun obunani faollashtiring!
+                  </p>
+                  <div className="mx-auto max-w-sm rounded-2xl border border-amber-400/40 bg-amber-50/90 p-3.5 text-left text-xs text-slate-700 dark:bg-amber-500/10 dark:text-slate-200">
+                    <p className="font-bold text-amber-700 dark:text-amber-300">👑 Premium imkoniyatlari:</p>
+                    <p className="mt-1">• Barcha A1–C1 va Listening darslari to‘liq ochiq</p>
+                    <p>• Har bir mavzu bo‘yicha batafsil qoida + izohli testlar</p>
+                    <p>• Cheksiz PDF qo‘llanmalar va shaxsiy quiz studiyasi</p>
                   </div>
-                  <div className="flex flex-wrap gap-2.5">
+                  <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+                    <a
+                      href="https://t.me/Xoldarxojayev"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn-push inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-3 text-xs font-bold text-white shadow-md"
+                    >
+                      <Crown className="h-4 w-4" />
+                      Premium olish (@Xoldarxojayev)
+                    </a>
                     <button
                       type="button"
-                      onClick={() => playAudio(quizSession.rule_uz || "", "rule-audio")}
-                      className="btn-push inline-flex items-center gap-1.5 rounded-xl border border-slate-900/10 bg-white/80 px-4 py-2.5 text-xs font-bold dark:border-white/10 dark:bg-white/[0.08]"
+                      onClick={() => setQuizSession(null)}
+                      className="btn-push rounded-2xl border border-slate-900/10 bg-white px-4 py-3 text-xs font-bold text-slate-700 dark:border-white/10 dark:bg-white/10 dark:text-white"
                     >
-                      <SoundWave active={speakingKey === "rule-audio"} />
-                      Qoidani eshitish
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowRule(false)}
-                      className="btn-push flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#0F1E3D] px-5 py-2.5 text-xs font-bold text-white dark:bg-[#D4A843] dark:text-slate-950"
-                    >
-                      Testni boshlash ({quizSession.questions.length} savol)
-                      <ChevronRight className="h-4 w-4" />
+                      Orqaga
                     </button>
                   </div>
                 </div>
               ) : !quizFinished ? (
                 <>
+                  {/* Inline Topic Rule & Explanation directly above the test */}
+                  {quizSession.rule_uz && (
+                    <div className="mb-4 rounded-2xl border border-sky-400/35 bg-gradient-to-br from-sky-50 to-indigo-50/80 p-3.5 dark:border-sky-500/25 dark:from-sky-500/10 dark:to-indigo-500/10">
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-sky-700 dark:text-sky-300">
+                          <BookOpen className="h-3.5 w-3.5" />
+                          Mavzu Qoidasi va Tushuntirish
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => playAudio(quizSession.rule_uz || "", "rule-audio")}
+                            className="btn-push inline-flex items-center gap-1 rounded-lg bg-white/90 px-2 py-1 text-[11px] font-bold text-sky-700 shadow-sm dark:bg-white/10 dark:text-sky-300"
+                          >
+                            <SoundWave active={speakingKey === "rule-audio"} />
+                            Eshitish
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowRule((r) => !r)}
+                            className="rounded-lg px-2 py-1 text-[11px] font-bold text-slate-500 hover:text-slate-900 dark:text-slate-400"
+                          >
+                            {showRule ? "Yig'ish" : "Yoyish"}
+                          </button>
+                        </div>
+                      </div>
+                      {!showRule ? (
+                        <p className="text-xs leading-relaxed whitespace-pre-line text-slate-700 dark:text-slate-200">
+                          {quizSession.rule_uz}
+                        </p>
+                      ) : (
+                        <p className="line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
+                          {quizSession.rule_uz}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {/* Progress track */}
                   <div className="mb-5 h-2 overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10">
                     <div

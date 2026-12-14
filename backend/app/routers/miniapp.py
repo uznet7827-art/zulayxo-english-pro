@@ -163,6 +163,7 @@ def _serialize_profile(tg_id: int) -> dict[str, Any]:
         "total_users": total_users,
         "pending_errors": count_pending_errors(tg_id),
         "srs_mastered": count_srs_mastered(tg_id),
+        "is_premium": bool(user.get("vip_unlocked", 1)) or (tg_id in get_bot_settings().admin_chat_ids),
         "topic_radar": get_topic_breakdown(tg_id),
     }
 
@@ -228,6 +229,7 @@ def miniapp_get_quiz(
     tg_id = actor["tg_id"]
     rule_uz = ""
     is_free = 1
+    locked = False
     if mode == "smart":
         title, questions = get_smart_adaptive_questions(tg_id, limit=10)
     elif mode == "diag20":
@@ -247,7 +249,12 @@ def miniapp_get_quiz(
         title = f"{unit['category_title']} · {unit['title']}"
         rule_uz = unit.get("rule_uz") or ""
         is_free = int(unit.get("is_free", 1))
-        questions = get_bot_unit_questions(source_id)
+        user_prof = _serialize_profile(tg_id)
+        if is_free == 0 and not user_prof["is_premium"]:
+            locked = True
+            questions = []
+        else:
+            questions = get_bot_unit_questions(source_id)
     elif mode == "custom":
         if source_id is None:
             raise HTTPException(status_code=400, detail="Quiz ID ko'rsatilmagan.")
@@ -264,6 +271,7 @@ def miniapp_get_quiz(
         "title": title,
         "rule_uz": rule_uz,
         "is_free": is_free,
+        "locked": locked,
         "questions": questions,
     }
 

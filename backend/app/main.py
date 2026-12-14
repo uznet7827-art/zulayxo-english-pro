@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .bot.config import get_bot_settings
 from .bot.db import init_bot_tables
-from .bot.handlers import create_bot_and_dispatcher, setup_bot_profile
+from .bot.handlers import create_bot_and_dispatcher, inactivity_nudge_worker, setup_bot_profile
 from .bot.seed_banks import seed_bot_banks
 from .config import FRONTEND_DIST_DIR
 from .database import init_db
@@ -78,9 +78,17 @@ async def lifespan(app: FastAPI):
         )
         logger.info("Telegram Bot polling FastAPI ichida ishga tushdi")
 
+    nudge_task: asyncio.Task | None = None
+    if app.state.bot is not None:
+        nudge_task = asyncio.create_task(inactivity_nudge_worker(app.state.bot))
+
     try:
         yield
     finally:
+        if nudge_task:
+            nudge_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await nudge_task
         if polling_task:
             polling_task.cancel()
             with suppress(asyncio.CancelledError):
