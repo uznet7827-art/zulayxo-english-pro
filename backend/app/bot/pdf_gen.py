@@ -259,7 +259,7 @@ def generate_quiz_sample_pdf(lines: Iterable[str]) -> Path:
     out_dir = _ensure_dir()
     out_path = out_dir / "ZulayxoPro_Quiz_Shablon.pdf"
     pdf, font = _new_pdf(
-        "Zulayxo English Pro (@Zulayxo1eng_bot) — PDF Quiz Shablon",
+        "Zulayho Teaches English (@Zulayxo1eng_bot) — PDF Quiz Shablon",
         "Quyidagi ko'rinishdagi savollarni yuborsangiz, bot avtomatik Telegram Quiz ga aylantiradi",
     )
     pdf.set_font(font, "", 10.5)

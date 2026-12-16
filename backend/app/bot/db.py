@@ -215,6 +215,7 @@ def _touch_streak(conn, tg_id: int) -> None:
         return
     last_day = row["last_active_day"] or ""
     if last_day == today:
+        conn.execute("UPDATE tg_users SET last_active_at = datetime('now') WHERE tg_id = ?", (tg_id,))
         return
     new_streak = (row["streak_days"] + 1) if last_day == _yesterday_tashkent() else max(1, row["streak_days"] if not last_day else 1)
     conn.execute(
@@ -238,7 +239,7 @@ def upsert_tg_user(
         existing = conn.execute("SELECT * FROM tg_users WHERE tg_id = ?", (tg_id,)).fetchone()
         if existing:
             conn.execute(
-                "UPDATE tg_users SET username = ?, first_name = ?, vip_unlocked = 1 WHERE tg_id = ?",
+                "UPDATE tg_users SET username = ?, first_name = ?, last_active_at = datetime('now') WHERE tg_id = ?",
                 (clean_uname, clean_name, tg_id),
             )
             _touch_streak(conn, tg_id)
@@ -251,12 +252,13 @@ def upsert_tg_user(
             if ref_exists:
                 valid_ref = referred_by
 
+        is_admin_user = 1 if tg_id in get_bot_settings().admin_chat_ids else 0
         conn.execute(
             """
             INSERT INTO tg_users (tg_id, username, first_name, referred_by, vip_unlocked, xp, streak_days, last_active_day)
-            VALUES (?, ?, ?, ?, 1, 50, 1, ?)
+            VALUES (?, ?, ?, ?, ?, 50, 1, ?)
             """,
-            (tg_id, clean_uname, clean_name, valid_ref, today),
+            (tg_id, clean_uname, clean_name, valid_ref, is_admin_user, today),
         )
 
         if valid_ref:

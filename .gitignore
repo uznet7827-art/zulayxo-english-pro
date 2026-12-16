@@ -22,3 +22,7 @@ node_modules/
 frontend/dist/
 android/.gradle/
 android/app/build/
+
+# Local media packs
+Video_Qollanma_Pack/
+*.mp4

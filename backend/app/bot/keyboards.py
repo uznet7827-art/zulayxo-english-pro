@@ -98,8 +98,9 @@ def units_keyboard(units: list[dict[str, Any]]) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     pair: list[InlineKeyboardButton] = []
     for u in units:
+        tag = "🆓" if u.get("is_free", 1) else "🔒"
         btn = InlineKeyboardButton(
-            text=f"📘 Unit {u['unit_number']} · {u['q_count']} savol",
+            text=f"{tag} Unit {u['unit_number']} · {u['q_count']} savol",
             callback_data=f"bunit:{u['id']}",
         )
         pair.append(btn)
@@ -296,7 +297,7 @@ def pdf_menu_keyboard() -> InlineKeyboardMarkup:
 
 def profile_radar_keyboard(tg_id: int, settings: BotSettings, has_weak: bool) -> InlineKeyboardMarkup:
     invite_url = f"https://t.me/{settings.bot_username}?start={tg_id}"
-    share_text = "Zulayxo English Pro — CEFR B2–C1, IELTS, Idiomlar va MP3 Talaffuz studiyasi 👇"
+    share_text = "Zulayho Teaches English — General English A1–C1, Listening va MP3 Talaffuz studiyasi 👇"
     share_url = f"https://t.me/share/url?url={quote(invite_url, safe='')}&text={quote(share_text, safe='')}"
 
     rows: list[list[InlineKeyboardButton]] = []
@@ -317,7 +318,7 @@ def profile_radar_keyboard(tg_id: int, settings: BotSettings, has_weak: bool) ->
 
 def share_only_keyboard(tg_id: int, settings: BotSettings) -> InlineKeyboardMarkup:
     invite_url = f"https://t.me/{settings.bot_username}?start={tg_id}"
-    share_text = "Zulayxo English Pro — Cambridge C1, IELTS va MP3 Talaffuz studiyasi 👇"
+    share_text = "Zulayho Teaches English — General English A1–C1 va Listening studiyasi 👇"
     share_url = f"https://t.me/share/url?url={quote(invite_url, safe='')}&text={quote(share_text, safe='')}"
     return InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="🤝 Hamkasbga ulashish", url=share_url)]]

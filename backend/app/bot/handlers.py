@@ -772,7 +772,8 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
         "/word <code>so‘z</code> — Jonli MP3 talaffuz + IPA\n"
         "/idioms — Native Idiomlar, Phrasals &amp; Nuances\n"
         "/pdf — PDF Kutubxona\n"
-        "/myquiz — Word/Excel/AI quiz yaratish\n"
+        "/myquiz — Word/Excel/PDF/AI quiz yaratish\n"
+        "/ai <code>savol</code> — AI Ustozdan so‘rash\n"
         "/status — Profil &amp; CEFR Radari",
         parse_mode="HTML",
     )
@@ -877,20 +878,44 @@ async def cb_category_units(cb: CallbackQuery) -> None:
     )
 
 
+def _can_access_unit(user: dict[str, Any], unit: dict[str, Any], tg_id: int) -> bool:
+    return bool(unit.get("is_free", 1)) or bool(user.get("vip_unlocked", 0)) or db.is_admin(tg_id)
+
+
 @router.callback_query(F.data.startswith("bunit:"))
 async def cb_unit_chunks(cb: CallbackQuery) -> None:
     unit_id = int(cb.data.split(":")[1])
-    await _ensure_user(cb)
+    if not cb.from_user:
+        await _safe_answer(cb)
+        return
+    user, _ = await _ensure_user(cb)
     unit = db.get_bot_unit(unit_id)
     if not unit:
         await _safe_answer(cb, "Unit topilmadi", show_alert=True)
         return
+    if not _can_access_unit(user, unit, cb.from_user.id):
+        settings = get_bot_settings()
+        await _safe_answer(cb, "🔒 Bu dars Premium obuna uchun!", show_alert=True)
+        await _safe_edit(
+            cb,
+            f"🔒 <b>{html.escape(unit['title'])} — PREMIUM DARS</b>\n\n"
+            "Har bir bo‘limning dastlabki <b>2 ta darsi bepul</b>. "
+            "3-dars va barcha C1/Listening Premium darslarni ochish uchun ustoz bilan bog‘laning:\n"
+            f"👉 {html.escape(settings.vip_handle)}",
+            keyboards.units_keyboard(db.list_category_units(unit["category_id"])),
+        )
+        return
+
     qs = db.get_bot_unit_questions(unit_id)
     await _safe_answer(cb)
+    rule_block = ""
+    if unit.get("rule_uz"):
+        rule_block = f"\n\n📖 <b>Mavzu Qoidasi va Tushuntirish:</b>\n<blockquote>{html.escape(unit['rule_uz'])}</blockquote>"
     await _safe_edit(
         cb,
         f"<b>{html.escape(unit['category_title'])}</b>\n"
-        f"📘 {html.escape(unit['title'])} — <b>{len(qs)} ta savol</b>\n\n"
+        f"📘 {html.escape(unit['title'])} — <b>{len(qs)} ta savol</b>"
+        f"{rule_block}\n\n"
         "🃏 <b>Kartochka</b> (bitta xabarda tezkor) yoki ⏱ <b>30s Poll</b> rejimini tanlang:",
         keyboards.chunks_keyboard("bot", unit_id, len(qs), f"cat:{unit['category_id']}"),
     )
@@ -903,7 +928,12 @@ async def cb_start_inline_card_quiz(cb: CallbackQuery) -> None:
         return
     _, kind, source_id_str, chunk_str = cb.data.split(":")
     source_id = int(source_id_str)
-    await _ensure_user(cb)
+    user, _ = await _ensure_user(cb)
+    if kind == "bot":
+        unit = db.get_bot_unit(source_id)
+        if unit and not _can_access_unit(user, unit, cb.from_user.id):
+            await _safe_answer(cb, "🔒 Bu dars Premium obuna uchun!", show_alert=True)
+            return
 
     title, _back, selected = _resolve_question_set(kind, source_id, chunk_str, cb.from_user.id)
     if not selected:
@@ -991,7 +1021,12 @@ async def cb_run_poll_quiz(cb: CallbackQuery) -> None:
         return
     _, kind, source_id_str, chunk_str = cb.data.split(":")
     source_id = int(source_id_str)
-    await _ensure_user(cb)
+    user, _ = await _ensure_user(cb)
+    if kind == "bot":
+        unit = db.get_bot_unit(source_id)
+        if unit and not _can_access_unit(user, unit, cb.from_user.id):
+            await _safe_answer(cb, "🔒 Bu dars Premium obuna uchun!", show_alert=True)
+            return
 
     title, back_cb, selected = _resolve_question_set(kind, source_id, chunk_str, cb.from_user.id)
     if not selected:
@@ -1239,7 +1274,17 @@ async def msg_custom_quiz_file(message: Message, state: FSMContext) -> None:
 
     buf = io.BytesIO()
     await message.bot.download(doc, destination=buf)
-    parsed = quiz_parser.parse_quiz_bytes(filename, buf.getvalue())
+    raw_bytes = buf.getvalue()
+    parsed = quiz_parser.parse_quiz_bytes(filename, raw_bytes)
+    if not parsed and filename.lower().endswith(".pdf"):
+        from pypdf import PdfReader
+        from .ai_service import generate_quiz_from_plain_text_ai
+
+        with suppress(Exception):
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            extracted = "\n".join(page.extract_text() or "" for page in reader.pages[:10])
+            parsed = await generate_quiz_from_plain_text_ai(extracted, count=5)
+
     if not parsed:
         await message.answer("❌ Fayldan savol topilmadi. Shablonni yuklab tekshiring.", reply_markup=keyboards.quiz_creator_keyboard())
         return
@@ -1372,16 +1417,17 @@ async def on_poll_answer(poll_answer: PollAnswer) -> None:
 
 
 BOT_COMMANDS = [
-    BotCommand(command="start", description="Zulayxo English Pro menyusi"),
+    BotCommand(command="start", description="Zulayho Teaches English menyusi"),
     BotCommand(command="smart", description="Smart Adaptive mashq"),
     BotCommand(command="test20", description="CEFR Diagnostika (20 savol)"),
-    BotCommand(command="modules", description="Akademiya (6 xalqaro yo'nalish)"),
+    BotCommand(command="modules", description="Akademiya (6 yo'nalish)"),
     BotCommand(command="errors", description="Xato Laboratoriyasi"),
     BotCommand(command="vocab", description="Talaffuz & SRS Lug'at"),
     BotCommand(command="word", description="Istalgan so'z audio + IPA"),
     BotCommand(command="idioms", description="Idiomlar, Phrasals & Nuances"),
     BotCommand(command="pdf", description="PDF Kutubxona"),
-    BotCommand(command="myquiz", description="Shaxsiy quiz yaratish"),
+    BotCommand(command="myquiz", description="Word/PDF/AI quiz yaratish"),
+    BotCommand(command="ai", description="AI Ustozga savol berish"),
     BotCommand(command="status", description="Profil & CEFR Radari"),
     BotCommand(command="help", description="Yordam"),
 ]
@@ -1395,7 +1441,7 @@ async def setup_bot_profile(bot: Bot, _settings: BotSettings) -> None:
             await bot.set_my_name(name=BRAND_DISPLAY_NAME)
     with suppress(Exception):
         await bot.set_my_short_description(
-            f"{BRAND_DISPLAY_NAME} — CEFR B2–C1, IELTS, Native Idioms, MP3 Talaffuz va Smart Xato Laboratoriyasi."
+            f"{BRAND_DISPLAY_NAME} — General English A1–C1, Listening, MP3 Talaffuz va AI Test Studiyasi."
         )
     with suppress(Exception):
         if _settings.is_https_web:
@@ -1489,3 +1535,13 @@ async def cmd_ai(message: Message) -> None:
     ans = await ask_english_ai(q)
     with suppress(Exception):
         await wait_msg.edit_text(ans, parse_mode="HTML")
+
+
+
+@router.message(F.document)
+async def msg_direct_document_to_quiz(message: Message, state: FSMContext) -> None:
+    """Allow dropping a PDF/Word/Excel/TXT anywhere in chat to create a quiz immediately."""
+    if not message.document:
+        return
+    await state.update_data(draft_questions=[], draft_source_name="Fayldan quiz")
+    await msg_custom_quiz_file(message, state)
