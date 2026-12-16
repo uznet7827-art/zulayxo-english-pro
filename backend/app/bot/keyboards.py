@@ -42,6 +42,7 @@ def welcome_inline_keyboard(miniapp_url: str | None = None) -> InlineKeyboardMar
             )
         ])
     rows.extend([
+        [InlineKeyboardButton(text="🎯 Bilimni baholash (10 talik test)", callback_data="card:daily10:0:0")],
         [InlineKeyboardButton(text="⚡ Smart Adaptive Mashq (Kartochka)", callback_data="card:smart:0:0")],
         [
             InlineKeyboardButton(text="🧪 CEFR Diagnostika (20 savol)", callback_data="card:diag20:0:0"),

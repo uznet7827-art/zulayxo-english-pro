@@ -1437,7 +1437,7 @@ async def inactivity_nudge_worker(bot: Bot) -> None:
     while True:
         try:
             await asyncio.sleep(60)
-            users = db.list_inactive_users_for_nudge(idle_minutes=20, cooldown_hours=6)
+            users = db.list_inactive_users_for_nudge(idle_minutes=180, cooldown_hours=3)
             for u in users:
                 msg = random.choice(NUDGE_MESSAGES).format(
                     name=html.escape(u.get("first_name") or "Do'stim"),
