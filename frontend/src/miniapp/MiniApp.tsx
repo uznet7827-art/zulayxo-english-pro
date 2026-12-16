@@ -725,17 +725,40 @@ export const MiniApp: React.FC = () => {
                   <div className="mx-auto flex max-w-md flex-wrap gap-2.5">
                     <button
                       type="button"
-                      onClick={() => launchQuiz("errors")}
-                      className="btn-push flex-1 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-bold text-rose-700 dark:text-rose-300"
+                      onClick={() => {
+                        const pct = Math.round((quizScore / quizSession.questions.length) * 100);
+                        const targetSlug =
+                          pct >= 85
+                            ? "advanced-c1"
+                            : pct >= 70
+                              ? "upper-intermediate-b2"
+                              : pct >= 50
+                                ? "intermediate-b1"
+                                : pct >= 30
+                                  ? "pre-intermediate-a2"
+                                  : "elementary-a1";
+                        const matched = data?.categories.find((c) => c.slug === targetSlug);
+                        if (matched) setOpenCatId(matched.id);
+                        setQuizSession(null);
+                        setTab("home");
+                      }}
+                      className="btn-push flex-1 rounded-2xl bg-gradient-to-r from-sky-600 to-indigo-600 px-4 py-3 text-xs font-bold text-white shadow-sm"
                     >
-                      Xatolarni qayta yechish
+                      Darajam bo‘yicha bo‘limga kirish →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => launchQuiz("errors")}
+                      className="btn-push rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-bold text-rose-700 dark:text-rose-300"
+                    >
+                      Xatolarni yechish
                     </button>
                     <button
                       type="button"
                       onClick={() => setQuizSession(null)}
-                      className="btn-push flex-1 rounded-2xl bg-slate-950 px-4 py-3 text-xs font-bold text-white dark:bg-white dark:text-slate-950"
+                      className="btn-push rounded-2xl bg-slate-950 px-4 py-3 text-xs font-bold text-white dark:bg-white dark:text-slate-950"
                     >
-                      Bosh menyuga qaytish
+                      Bosh menyu
                     </button>
                   </div>
                 </div>
@@ -747,6 +770,32 @@ export const MiniApp: React.FC = () => {
           <>
             {tab === "home" && data && profile && (
               <div className="space-y-4">
+                {/* 10-Question Placement Test Banner for new learners */}
+                {profile.answered_count === 0 && (
+                  <section className="glass-panel rounded-3xl border-2 border-sky-400/50 bg-gradient-to-r from-sky-500/15 via-indigo-500/10 to-emerald-500/15 p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-sky-600 px-2.5 py-0.5 text-[10px] font-bold text-white">
+                          🎯 Boshlang‘ich Diagnostika
+                        </span>
+                        <h2 className="mt-1.5 text-base font-extrabold text-slate-950 dark:text-white">
+                          10 talik aralash test bilan darajangizni aniqlang!
+                        </h2>
+                        <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                          Testdan so‘ng tizim sizni avtomatik o‘zingizning darajangizga mos bo‘limga yo‘naltiradi.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => launchQuiz("daily10")}
+                        className="btn-push shrink-0 rounded-2xl bg-gradient-to-r from-sky-600 to-indigo-600 px-5 py-3 text-xs font-bold text-white shadow-md"
+                      >
+                        10 talik Testni Boshlash →
+                      </button>
+                    </div>
+                  </section>
+                )}
+
                 {/* Hero Profile Glass Card */}
                 <section className="glass-panel glass-shine relative overflow-hidden rounded-3xl p-5 sm:p-6">
                   <div className="flex flex-wrap items-start justify-between gap-4">

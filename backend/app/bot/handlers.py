@@ -1421,6 +1421,7 @@ def create_bot_and_dispatcher(settings: BotSettings | None = None) -> tuple[Bot,
 
 
 NUDGE_MESSAGES = [
+    "🍽 <b>Miyaga ham tushlik kerak, {name}!</b> Bitta qisqa test — va bugungi rejangiz bajarildi.",
     "🌟 <b>{name}</b>, 20 daqiqa tanaffus yetarli! Bugun yana 5 ta savol yechib, ingliz tilini mustahkamlab qo‘ymaymizmi?",
     "🔥 <b>{name}</b>, sizning <b>{xp} XP</b> natijangiz kutmoqda! Hozir 1 ta qisqa mashq bajarib, darajangizni oshiring.",
     "🚀 <b>{name}</b>, har kuni oz-ozdan mashq qilish katta natija beradi! Qoidani ko‘rib, 5 ta test yechib ko‘ring.",
