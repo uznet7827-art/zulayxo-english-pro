@@ -39,26 +39,54 @@ def subscribe_keyboard(url: str) -> InlineKeyboardMarkup:
     )
 
 
-def main_reply_keyboard(miniapp_url: str | None = None) -> ReplyKeyboardMarkup:
-    """Bottom menu. Labels are editable in the Admin Studio (texts.btn_*)."""
+# Telegram wallpaper link (freeform gold gradient). Bots cannot set a chat's
+# background themselves; this link opens Telegram's own preview with "Apply".
+VIP_WALLPAPER_URL = "https://t.me/bg/FFD86B~F59E0B~F472B6~8B5CF6"
+
+
+def vip_keyboard(miniapp_url: str | None = None) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text="🎨 VIP chat fonini qo‘yish", url=VIP_WALLPAPER_URL, style="success")]]
+    if miniapp_url and miniapp_url.lower().startswith("https://"):
+        rows.append([InlineKeyboardButton(text="👑 VIP Mini App", web_app=WebAppInfo(url=miniapp_url), style="primary")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def main_reply_keyboard(miniapp_url: str | None = None, vip: bool = False) -> ReplyKeyboardMarkup:
+    """Bottom menu. Labels are editable in the Admin Studio (texts.btn_*).
+
+    Pro (VIP) subscribers get their own look: crowned labels and coloured buttons.
+    """
+
+    def btn(key: str, style: str | None = None, vip_style: str | None = None) -> KeyboardButton:
+        text = texts.label(key)
+        st = style
+        if vip:
+            text = texts.VIP_PREFIX + text
+            st = vip_style
+        return KeyboardButton(text=text, style=st) if st else KeyboardButton(text=text)
+
     rows: list[list[KeyboardButton]] = []
     if miniapp_url and miniapp_url.lower().startswith("https://"):
         # A reply-keyboard web_app button opens the Mini App WITHOUT the user's
         # Telegram identity (initData is empty), so the app showed "Mehmon
         # O'quvchi". This is a plain text button; the bot answers it with an
         # inline web_app button, which does pass the user's identity.
-        rows.append([KeyboardButton(text=texts.label("btn_miniapp"), style="primary")])
+        rows.append([btn("btn_miniapp", "primary", "success")])
     rows.extend([
-        [KeyboardButton(text=texts.label("btn_smart")), KeyboardButton(text=texts.label("btn_ai"), style="primary")],
-        [KeyboardButton(text=texts.label("btn_academy")), KeyboardButton(text=texts.label("btn_errors"))],
-        [KeyboardButton(text=texts.label("btn_vocab")), KeyboardButton(text=texts.label("btn_profile"))],
-        [KeyboardButton(text=texts.label("btn_subscribe"), style="success")],
+        [btn("btn_smart", None, "primary"), btn("btn_ai", "primary", "success")],
+        [btn("btn_academy", None, "primary"), btn("btn_errors", None, "primary")],
+        [btn("btn_vocab", None, "primary"), btn("btn_profile", None, "primary")],
     ])
+    if vip:
+        rows.append([KeyboardButton(text=texts.VIP_PREFIX + "VIP obunam faol", style="success")])
+    else:
+        rows.append([btn("btn_subscribe", "success")])
+    placeholder = texts.label("menu_placeholder")
     return ReplyKeyboardMarkup(
         keyboard=rows,
         resize_keyboard=True,
         one_time_keyboard=False,
-        input_field_placeholder=texts.label("menu_placeholder"),
+        input_field_placeholder=(("👑 VIP · " + placeholder) if vip else placeholder)[:64],
     )
 
 

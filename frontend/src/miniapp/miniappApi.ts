@@ -154,6 +154,9 @@ declare global {
         showConfirm?: (message: string, callback: (ok: boolean) => void) => void;
         openTelegramLink?: (url: string) => void;
         expand?: () => void;
+        setHeaderColor?: (color: string) => void;
+        setBackgroundColor?: (color: string) => void;
+        setBottomBarColor?: (color: string) => void;
         colorScheme?: "light" | "dark";
         HapticFeedback?: {
           impactOccurred?: (style: "light" | "medium" | "heavy") => void;

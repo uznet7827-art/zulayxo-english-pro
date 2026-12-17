@@ -407,6 +407,25 @@ export const MiniApp: React.FC = () => {
   }, [srsWords]);
 
   const profile = data?.profile;
+  const vipActive = Boolean(profile?.access?.premium);
+  useEffect(() => {
+    const wa = window.Telegram?.WebApp;
+    if (!wa || !profile) return;
+    const dark = theme === "dark";
+    try {
+      if (vipActive) {
+        wa.setHeaderColor?.(dark ? "#2A1D05" : "#F59E0B");
+        wa.setBackgroundColor?.(dark ? "#140F05" : "#FFF6E5");
+        wa.setBottomBarColor?.(dark ? "#140F05" : "#FFF6E5");
+      } else {
+        wa.setHeaderColor?.("bg_color");
+        wa.setBackgroundColor?.("bg_color");
+        wa.setBottomBarColor?.("bottom_bar_bg_color");
+      }
+    } catch {
+      // Older Telegram clients do not support these colours.
+    }
+  }, [vipActive, theme, profile]);
   const tier = nextTierTarget(profile?.xp || 0);
   const tierPct = Math.min(
     100,
@@ -415,24 +434,45 @@ export const MiniApp: React.FC = () => {
   const currentSrs = srsWords[srsIndex];
   const access = profile?.access;
   const subscribeUrl = data?.actor.subscribe_url || "https://t.me/Active_Copywriter";
-  // The colour-shifting background is a perk of the trial and of the subscription.
-  const liveBackground = Boolean(access?.full_access);
+  // Three looks: VIP = gold, animated; trial = normal colours; no access = grey.
+  const isVip = Boolean(access?.premium);
+  const hasAccess = Boolean(access?.full_access);
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-[#F4F7FF] pb-28 text-slate-900 transition-colors duration-300 dark:bg-[#090B10] dark:text-slate-100">
-      {/* Bright vibrant ambient orbs; with full access the whole backdrop slowly shifts colour */}
+    <div
+      className={`relative min-h-screen overflow-x-hidden pb-28 text-slate-900 transition-colors duration-500 dark:text-slate-100 ${
+        isVip ? "bg-[#FFF6E5] dark:bg-[#140F05]" : "bg-[#F4F7FF] dark:bg-[#090B10]"
+      }`}
+    >
       <div
-        className={`pointer-events-none fixed inset-0 overflow-hidden ${liveBackground ? "live-backdrop" : "opacity-40 grayscale"}`}
+        className={`pointer-events-none fixed inset-0 overflow-hidden ${
+          isVip ? "vip-backdrop" : hasAccess ? "" : "opacity-40 grayscale"
+        }`}
         aria-hidden="true"
       >
-        <div className="animate-orb-a absolute -top-32 -left-24 h-[440px] w-[440px] rounded-full bg-sky-400/35 blur-[110px] dark:bg-sky-500/15" />
-        <div className="animate-orb-b absolute top-16 -right-28 h-[460px] w-[460px] rounded-full bg-amber-300/40 blur-[120px] dark:bg-amber-500/12" />
-        <div className="animate-orb-a absolute bottom-0 left-1/3 h-[360px] w-[360px] rounded-full bg-emerald-300/30 blur-[120px] dark:bg-indigo-500/12" />
+        {isVip ? (
+          <>
+            <div className="animate-orb-a absolute -top-32 -left-24 h-[460px] w-[460px] rounded-full bg-amber-400/50 blur-[110px] dark:bg-amber-500/25" />
+            <div className="animate-orb-b absolute top-16 -right-28 h-[480px] w-[480px] rounded-full bg-pink-400/40 blur-[120px] dark:bg-pink-500/20" />
+            <div className="animate-orb-a absolute bottom-0 left-1/3 h-[380px] w-[380px] rounded-full bg-violet-400/35 blur-[120px] dark:bg-violet-500/20" />
+            <div className="vip-shimmer absolute inset-0" />
+          </>
+        ) : (
+          <>
+            <div className="animate-orb-a absolute -top-32 -left-24 h-[440px] w-[440px] rounded-full bg-sky-400/35 blur-[110px] dark:bg-sky-500/15" />
+            <div className="animate-orb-b absolute top-16 -right-28 h-[460px] w-[460px] rounded-full bg-amber-300/40 blur-[120px] dark:bg-amber-500/12" />
+            <div className="animate-orb-a absolute bottom-0 left-1/3 h-[360px] w-[360px] rounded-full bg-emerald-300/30 blur-[120px] dark:bg-indigo-500/12" />
+          </>
+        )}
       </div>
 
       {/* Top floating frosted header */}
       <header className="sticky top-0 z-40 px-3 pt-2.5 sm:px-6">
-        <div className="glass-panel mx-auto flex max-w-4xl items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5">
+        <div
+          className={`glass-panel mx-auto flex max-w-4xl items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 ${
+            isVip ? "ring-2 ring-amber-400/70 shadow-[0_0_24px_rgba(245,158,11,0.35)]" : ""
+          }`}
+        >
           <div className="flex min-w-0 items-center gap-2.5">
             <BrandLogo size={30} />
             <div className="min-w-0">
@@ -440,6 +480,11 @@ export const MiniApp: React.FC = () => {
                 <span className="truncate text-sm font-bold tracking-tight text-slate-950 dark:text-white">
                   Zulayho Teaches English
                 </span>
+                {isVip && (
+                  <span className="vip-badge shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold text-slate-950">
+                    👑 VIP
+                  </span>
+                )}
               </div>
               <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {profile ? `${profile.cefr} · ${profile.ielts_band}` : "Yuklanmoqda..."}
@@ -802,6 +847,14 @@ export const MiniApp: React.FC = () => {
             {tab === "home" && data && profile && (
               <div className="space-y-4">
                 {/* Subscription status */}
+                {access?.premium && (
+                  <section className="vip-badge rounded-3xl p-4 text-slate-950 shadow-[0_8px_30px_rgba(245,158,11,0.35)]">
+                    <p className="text-base font-extrabold">👑 VIP obuna faol</p>
+                    <p className="mt-1 text-xs font-semibold text-slate-900/80">
+                      AI Ustoz, 325+ savol va talaffuz cheksiz · Reytingda Top 50
+                    </p>
+                  </section>
+                )}
                 {data.actor.is_telegram && access && !access.premium && (
                   <section
                     className={`rounded-3xl p-4 text-white shadow-md ${

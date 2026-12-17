@@ -119,6 +119,29 @@ _DEFS: list[TextDef] = [
         "💎 Pro obuna bilan talaffuz cheksiz.",
         ("limit",), 800,
     ),
+    TextDef(
+        "vip_granted", "messages", "VIP ochilganda o‘quvchiga xabar",
+        "👑 **Tabriklaymiz! Sizga VIP (Premium) obuna ochildi.**\n\n"
+        "• 🤖 AI Ustoz cheklovsiz\n"
+        "• 🔓 Barcha 325+ savol va Premium darslar\n"
+        "• 🎙 Talaffuz cheksiz\n"
+        "• 🏆 Reytingda Top 50\n"
+        "• ✨ Mini App'da oltin VIP dizayn\n\n"
+        "🎨 Chatga maxsus **VIP oltin fon** qo‘yish uchun pastdagi tugmani bosing, "
+        "keyin Telegram oynasida «Apply / Qo‘llash» ni bosing.",
+        (), 1500,
+    ),
+    TextDef(
+        "vip_status", "messages", "VIP o‘quvchi «Obuna» tugmasini bosganda",
+        "👑 **Sizda VIP (Premium) obuna faol.**\n\n"
+        "Hamma imkoniyatlar ochiq. Chatga VIP oltin fonni qo‘yish yoki qayta qo‘yish uchun pastdagi tugmani bosing 👇",
+        (), 1000,
+    ),
+    TextDef(
+        "vip_removed", "messages", "VIP o‘chirilganda o‘quvchiga xabar",
+        "ℹ️ VIP obunangiz muddati tugadi. Davom ettirish uchun «💎 Obuna olish» tugmasini bosing.",
+        (), 800,
+    ),
     # --- Bottom menu (reply keyboard) ---
     TextDef("btn_miniapp", "menu", "Mini App tugmasi", "🚀 Zulayho App (Mini App)", (), 40, True),
     TextDef("btn_smart", "menu", "Tezkor mashq tugmasi", "⚡ Tezkor Mashq (Smart Quiz)", (), 40, True),
@@ -254,6 +277,9 @@ def label(key: str) -> str:
     return get(key)
 
 
+VIP_PREFIX = "👑 "
+
+
 class MenuButton(BaseFilter):
     """Matches a bottom-menu button by its current label or its default label
     (so keyboards already sent to users keep working after a rename)."""
@@ -263,6 +289,8 @@ class MenuButton(BaseFilter):
 
     async def __call__(self, message: Message) -> bool:
         text = message.text or ""
+        if text.startswith(VIP_PREFIX):  # VIP subscribers get a crowned menu
+            text = text[len(VIP_PREFIX):]
         return bool(text) and text in (get(self.key), DEFS[self.key].default)
 
 

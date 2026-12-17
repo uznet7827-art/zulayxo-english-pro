@@ -157,7 +157,7 @@ def admin_app_overview(_: dict[str, Any] = Depends(resolve_admin_actor)) -> dict
         users = [
             dict(r)
             for r in conn.execute(
-                "SELECT tg_id, username, first_name, xp, vip_unlocked, answered_count, correct_count FROM tg_users ORDER BY xp DESC LIMIT 30"
+                "SELECT tg_id, username, first_name, xp, vip_unlocked, answered_count, correct_count FROM tg_users ORDER BY vip_unlocked DESC, xp DESC LIMIT 200"
             ).fetchall()
         ]
     return {
@@ -272,14 +272,20 @@ async def admin_upload_pdf_to_unit(
 
 
 @router.post("/users/{tg_id}/vip")
-def admin_toggle_vip(
+async def admin_toggle_vip(
     tg_id: int,
+    request: Request,
     unlocked: bool = Form(...),
     _: dict[str, Any] = Depends(resolve_admin_actor),
 ) -> dict[str, Any]:
     ok = set_user_vip(tg_id, unlocked=unlocked)
     if not ok:
         raise HTTPException(status_code=404, detail="Foydalanuvchi topilmadi.")
+    bot = getattr(request.app.state, "bot", None)
+    if bot is not None:
+        from ..bot.handlers import notify_vip_change
+
+        await notify_vip_change(bot, tg_id, unlocked)
     return {"ok": True, "vip_unlocked": unlocked}
 
 

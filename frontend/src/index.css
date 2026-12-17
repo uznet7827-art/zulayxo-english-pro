@@ -232,7 +232,33 @@
   background: rgba(148, 163, 184, 0.42);
 }
 
-/* Colour-shifting Mini App backdrop (trial and subscribers) */
+/* VIP (subscribers): gold backdrop that slowly shifts, with a light shimmer */
+@keyframes vipGlow {
+  0% { filter: hue-rotate(-12deg) saturate(1.2); }
+  50% { filter: hue-rotate(28deg) saturate(1.45); }
+  100% { filter: hue-rotate(-12deg) saturate(1.2); }
+}
+.vip-backdrop { animation: vipGlow 14s ease-in-out infinite; }
+@keyframes vipShimmer {
+  0% { background-position: -150% 0; }
+  100% { background-position: 250% 0; }
+}
+.vip-shimmer {
+  background: linear-gradient(115deg, transparent 35%, rgba(255, 236, 170, 0.28) 50%, transparent 65%);
+  background-size: 60% 100%;
+  background-repeat: no-repeat;
+  animation: vipShimmer 7s linear infinite;
+}
+.vip-badge {
+  background: linear-gradient(90deg, #fde68a, #f59e0b, #fde68a);
+  background-size: 200% 100%;
+  animation: vipShimmer 3s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vip-backdrop, .vip-shimmer, .vip-badge { animation: none; }
+}
+
+/* Colour-shifting Mini App backdrop (legacy) */
 @keyframes backdropHue {
   0% { filter: hue-rotate(0deg) saturate(1.15); }
   50% { filter: hue-rotate(180deg) saturate(1.3); }

@@ -22,6 +22,7 @@ from aiogram.types import (
     CallbackQuery,
     FSInputFile,
     MenuButtonCommands,
+    MenuButtonDefault,
     MenuButtonWebApp,
     Message,
     PollAnswer,
@@ -469,7 +470,7 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
 
     await message.answer(
         texts.html_text("menu_ready"),
-        reply_markup=keyboards.main_reply_keyboard(miniapp_url=miniapp_url),
+        reply_markup=_main_kb(message, miniapp_url),
         parse_mode="HTML",
     )
     await message.answer(
@@ -502,10 +503,18 @@ async def cmd_stop(message: Message) -> None:
 
 @router.message(Command("obuna"))
 @router.message(texts.MenuButton("btn_subscribe"))
+@router.message(F.text == texts.VIP_PREFIX + "VIP obunam faol")
 async def msg_subscribe(message: Message, state: FSMContext) -> None:
     await state.clear()
     user, _ = await _ensure_user(message)
     access = db.get_access(user)
+    if access["premium"]:
+        await message.answer(
+            texts.html_text("vip_status"),
+            parse_mode="HTML",
+            reply_markup=keyboards.vip_keyboard(_miniapp_url()),
+        )
+        return
     await message.answer(
         texts.html_text("subscribe_info", status=_access_status(access)),
         parse_mode="HTML",
@@ -521,7 +530,7 @@ async def cmd_cancel(message: Message, state: FSMContext) -> None:
     miniapp_url = f"{settings.public_web_url}/miniapp" if settings.is_https_web else None
     await message.answer(
         "Amal bekor qilindi. Menyudan tanlang 👇",
-        reply_markup=keyboards.main_reply_keyboard(miniapp_url=miniapp_url),
+        reply_markup=_main_kb(message, miniapp_url),
     )
 
 
@@ -1651,25 +1660,73 @@ async def inactivity_nudge_worker(bot: Bot) -> None:
             logger.debug("Inactivity nudge cycle error", exc_info=True)
 
 
-@router.message(Command("vip"))
+def _main_kb(message: Message, miniapp_url: str | None):
+    """Bottom menu; Pro (VIP) subscribers get the crowned, coloured version."""
+    vip = False
+    if message.from_user:
+        with suppress(Exception):
+            vip = bool(db.get_access(message.from_user.id)["premium"])
+    return keyboards.main_reply_keyboard(miniapp_url=miniapp_url, vip=vip)
+
+
+async def apply_vip_chat_look(bot: Any, tg_id: int, vip: bool) -> None:
+    """Change what the bot CAN change in a student's chat: the menu button and bottom menu."""
+    url = _miniapp_url()
+    with suppress(Exception):
+        if vip and url:
+            await bot.set_chat_menu_button(
+                chat_id=tg_id, menu_button=MenuButtonWebApp(text="👑 VIP App", web_app=WebAppInfo(url=url))
+            )
+        else:
+            await bot.set_chat_menu_button(chat_id=tg_id, menu_button=MenuButtonDefault())
+    with suppress(Exception):
+        await bot.send_message(
+            tg_id,
+            "👑 Menyungiz VIP ko‘rinishga o‘tdi." if vip else "Menyu oddiy ko‘rinishga qaytdi.",
+            reply_markup=keyboards.main_reply_keyboard(miniapp_url=url, vip=vip),
+        )
+
+
+def _miniapp_url() -> str | None:
+    settings = get_bot_settings()
+    return f"{settings.public_web_url}/miniapp" if settings.is_https_web else None
+
+
+async def notify_vip_change(bot: Any, tg_id: int, unlocked: bool) -> None:
+    """Tell the student their VIP was switched on/off (with the VIP background button)."""
+    await apply_vip_chat_look(bot, tg_id, unlocked)
+    with suppress(Exception):
+        if unlocked:
+            await bot.send_message(
+                tg_id, texts.html_text("vip_granted"), parse_mode="HTML",
+                reply_markup=keyboards.vip_keyboard(_miniapp_url()),
+            )
+        else:
+            await bot.send_message(
+                tg_id, texts.html_text("vip_removed"), parse_mode="HTML",
+                reply_markup=keyboards.subscribe_keyboard(get_bot_settings().subscribe_url),
+            )
+
+
+@router.message(Command("vip", "unvip"))
 async def cmd_vip(message: Message) -> None:
     if not message.from_user or not db.is_admin(message.from_user.id):
         return
     parts = (message.text or "").split(maxsplit=1)
+    unlocked = not (message.text or "").lstrip("/").lower().startswith("unvip")
+    cmd = "/vip" if unlocked else "/unvip"
     if len(parts) < 2 or not parts[1].strip().lstrip("-").isdigit():
-        await message.answer("Foydalanish: <code>/vip 123456789</code>", parse_mode="HTML")
+        await message.answer(f"Foydalanish: <code>{cmd} 123456789</code>", parse_mode="HTML")
         return
     target_id = int(parts[1].strip())
-    if db.set_user_vip(target_id, unlocked=True):
-        await message.answer(f"✅ <code>{target_id}</code> uchun Premium obuna faollashtirildi!", parse_mode="HTML")
-        with suppress(Exception):
-            await message.bot.send_message(
-                target_id,
-                "👑 Tabriklaymiz! Sizga <b>Zulayho Teaches English Premium</b> obunasi ochildi. Barcha darslar endi ochiq!",
-                parse_mode="HTML",
-            )
+    if not db.set_user_vip(target_id, unlocked=unlocked):
+        await message.answer("❌ Bunday foydalanuvchi topilmadi. U avval botga /start bosgan bo‘lishi kerak.")
+        return
+    if unlocked:
+        await message.answer(f"✅ <code>{target_id}</code> uchun VIP obuna ochildi.", parse_mode="HTML")
     else:
-        await message.answer("❌ Bunday foydalanuvchi topilmadi.")
+        await message.answer(f"🚫 <code>{target_id}</code> uchun VIP obuna o‘chirildi.", parse_mode="HTML")
+    await notify_vip_change(message.bot, target_id, unlocked)
 
 
 
@@ -1758,6 +1815,6 @@ async def msg_unhandled_text(message: Message, state: FSMContext) -> None:
     miniapp_url = f"{settings.public_web_url}/miniapp" if settings.is_https_web else None
     await message.answer(
         texts.html_text("unknown"),
-        reply_markup=keyboards.main_reply_keyboard(miniapp_url=miniapp_url),
+        reply_markup=_main_kb(message, miniapp_url),
         parse_mode="HTML",
     )
