@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .bot import db_backup
 from .bot.admin_bot import create_admin_bot_and_dispatcher, setup_admin_bot_profile
 from .bot.config import get_bot_settings
 from .bot.db import init_bot_tables
@@ -42,6 +43,8 @@ def _should_poll_inside_web(settings) -> bool:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Render's free disk is wiped on every restart: bring back the last backup first.
+    await db_backup.restore_latest_backup()
     init_db()
     seed_database()
     init_bot_tables()
@@ -108,9 +111,22 @@ async def lifespan(app: FastAPI):
     if app.state.bot is not None:
         nudge_task = asyncio.create_task(inactivity_nudge_worker(app.state.bot))
 
+    backup_task: asyncio.Task | None = None
+    if db_backup.backup_enabled():
+        backup_task = asyncio.create_task(db_backup.backup_worker())
+
     try:
         yield
     finally:
+        if backup_task:
+            backup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await backup_task
+            # Last copy before the container goes away.
+            try:
+                await asyncio.wait_for(db_backup.backup_now("server o'chmoqda"), timeout=20)
+            except Exception:
+                logger.exception("Final database backup failed")
         if nudge_task:
             nudge_task.cancel()
             with suppress(asyncio.CancelledError):

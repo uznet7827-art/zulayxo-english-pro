@@ -14,11 +14,24 @@ from aiogram.types import (
 from .config import BotSettings
 
 
+MINIAPP_REPLY_TEXT = "🚀 Zulayho App (Mini App)"
+
+
+def miniapp_open_keyboard(miniapp_url: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="🚀 Mini App'ni ochish", web_app=WebAppInfo(url=miniapp_url))]]
+    )
+
+
 def main_reply_keyboard(miniapp_url: str | None = None) -> ReplyKeyboardMarkup:
     """Clean Zulayxo English Pro studio navigation with optional Telegram Mini App button."""
     rows: list[list[KeyboardButton]] = []
     if miniapp_url and miniapp_url.lower().startswith("https://"):
-        rows.append([KeyboardButton(text="🚀 Zulayho App (Mini App)", web_app=WebAppInfo(url=miniapp_url))])
+        # A reply-keyboard web_app button opens the Mini App WITHOUT the user's
+        # Telegram identity (initData is empty), so the app showed "Mehmon
+        # O'quvchi". This is a plain text button; the bot answers it with an
+        # inline web_app button, which does pass the user's identity.
+        rows.append([KeyboardButton(text=MINIAPP_REPLY_TEXT)])
     rows.extend([
         [KeyboardButton(text="⚡ Tezkor Mashq (Smart Quiz)")],
         [KeyboardButton(text="🎓 Akademiya (CEFR & IELTS)"), KeyboardButton(text="🧠 Xato Laboratoriyasi")],
@@ -42,7 +55,7 @@ def welcome_inline_keyboard(miniapp_url: str | None = None) -> InlineKeyboardMar
             )
         ])
     rows.extend([
-        [InlineKeyboardButton(text="🎯 Bilimni baholash (10 talik test)", callback_data="card:daily10:0:0")],
+        [InlineKeyboardButton(text="🎯 Kunlik 10 savol Sprint", callback_data="card:daily10:0:0")],
         [InlineKeyboardButton(text="⚡ Smart Adaptive Mashq (Kartochka)", callback_data="card:smart:0:0")],
         [
             InlineKeyboardButton(text="🧪 CEFR Diagnostika (20 savol)", callback_data="card:diag20:0:0"),
@@ -94,11 +107,12 @@ def academy_keyboard(categories: list[dict[str, Any]], bot_username: str) -> Inl
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def units_keyboard(units: list[dict[str, Any]]) -> InlineKeyboardMarkup:
+def units_keyboard(units: list[dict[str, Any]], has_full_access: bool = False) -> InlineKeyboardMarkup:
+    """Unit picker. A unit shows 🔒 only when this user really cannot open it."""
     rows: list[list[InlineKeyboardButton]] = []
     pair: list[InlineKeyboardButton] = []
     for u in units:
-        tag = "🆓" if u.get("is_free", 1) else "🔒"
+        tag = "🆓" if (u.get("is_free", 1) or has_full_access) else "🔒"
         btn = InlineKeyboardButton(
             text=f"{tag} Unit {u['unit_number']} · {u['q_count']} savol",
             callback_data=f"bunit:{u['id']}",

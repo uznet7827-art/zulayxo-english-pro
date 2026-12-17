@@ -13,6 +13,10 @@ from .config import get_bot_settings
 
 TASHKENT_TZ = timezone(timedelta(hours=5))
 
+# Shared account the Mini App uses when it is opened without Telegram identity.
+# It is not a real learner, so it is kept out of rankings.
+GUEST_TG_ID = 99000001
+
 
 def init_bot_tables() -> None:
     with db_session() as conn:
@@ -333,10 +337,21 @@ def get_player_rank_badge(xp: int) -> str:
     return "🌱 Explorer"
 
 
+MIN_ANSWERS_FOR_ESTIMATE = 10
+
+
 def estimate_cefr_and_ielts(correct: int, answered: int) -> tuple[str, int, str]:
+    """Rough CEFR/IELTS guess from overall accuracy.
+
+    A handful of answers says nothing about a learner's level (1/1 used to
+    report "C2 · Band 8.5"), so no level is given until there are at least
+    MIN_ANSWERS_FOR_ESTIMATE answers.
+    """
     if answered <= 0:
         return "Hali aniqlanmagan", 0, "—"
     pct = round(correct / answered * 100)
+    if answered < MIN_ANSWERS_FOR_ESTIMATE:
+        return "Hali aniqlanmagan", pct, "—"
     if pct >= 90:
         return "C2 · Mastery", pct, "Band 8.5"
     if pct >= 76:
@@ -351,8 +366,10 @@ def estimate_cefr_and_ielts(correct: int, answered: int) -> tuple[str, int, str]
 def get_user_rank_and_stats(tg_id: int) -> tuple[dict[str, Any], int, int]:
     with db_session() as conn:
         user = dict(conn.execute("SELECT * FROM tg_users WHERE tg_id = ?", (tg_id,)).fetchone())
-        higher = conn.execute("SELECT COUNT(*) FROM tg_users WHERE xp > ?", (user["xp"],)).fetchone()[0]
-        total_users = conn.execute("SELECT COUNT(*) FROM tg_users").fetchone()[0]
+        higher = conn.execute(
+            "SELECT COUNT(*) FROM tg_users WHERE xp > ? AND tg_id != ?", (user["xp"], GUEST_TG_ID)
+        ).fetchone()[0]
+        total_users = conn.execute("SELECT COUNT(*) FROM tg_users WHERE tg_id != ?", (GUEST_TG_ID,)).fetchone()[0]
         return user, int(higher) + 1, int(total_users)
 
 
@@ -377,10 +394,11 @@ def get_leaderboard(limit: int = 10) -> list[dict[str, Any]]:
             """
             SELECT tg_id, username, first_name, xp, correct_count, answered_count, streak_days
             FROM tg_users
+            WHERE tg_id != ?
             ORDER BY xp DESC, correct_count DESC, tg_id ASC
             LIMIT ?
             """,
-            (limit,),
+            (GUEST_TG_ID, limit),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -681,6 +699,51 @@ def _apply_answer_metrics(
                 (tg_id, qkey),
             )
     return xp_gain
+
+
+def resolve_answer_key(tg_id: int, prompt: str) -> dict[str, Any] | None:
+    """Look up the real answer for a question the Mini App sent back.
+
+    The Mini App used to send its own correct_index, so anyone could post
+    chosen == correct and collect unlimited XP. The key now comes from the
+    question banks this user can see: the shared bank, their own custom
+    quizzes and their error notebook.
+    """
+    text = (prompt or "").strip()
+    if not text:
+        return None
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT options_json, correct_index, explanation FROM bot_questions WHERE prompt = ? LIMIT 1",
+            (text,),
+        ).fetchone()
+        if not row:
+            row = conn.execute(
+                """
+                SELECT cq.options_json, cq.correct_index, cq.explanation
+                FROM custom_quiz_questions cq
+                JOIN custom_quizzes q ON q.id = cq.quiz_id
+                WHERE cq.prompt = ? AND q.owner_tg_id = ?
+                LIMIT 1
+                """,
+                (text, tg_id),
+            ).fetchone()
+        if not row:
+            row = conn.execute(
+                """
+                SELECT options_json, correct_index, explanation FROM tg_wrong_answers
+                WHERE tg_id = ? AND (prompt = ? OR question_key = ?)
+                LIMIT 1
+                """,
+                (tg_id, text[:295], _question_key(text)),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "options": json.loads(row["options_json"] or "[]"),
+            "correct_index": int(row["correct_index"]),
+            "explanation": row["explanation"] or "",
+        }
 
 
 def record_poll_dispatch(
@@ -1023,6 +1086,8 @@ def list_inactive_users_for_nudge(idle_minutes: int = 20, cooldown_hours: int = 
               AND strftime('%s', 'now') - strftime('%s', last_active_at) >= ?
               AND strftime('%s', 'now') - strftime('%s', last_active_at) <= 86400
               AND (? - COALESCE(last_nudge_at, 0)) >= ?
+              -- one reminder per idle stretch: none yet since they were last active
+              AND COALESCE(last_nudge_at, 0) < CAST(strftime('%s', last_active_at) AS INTEGER)
             LIMIT 25
             """,
             (idle_minutes * 60, now, cooldown_hours * 3600),

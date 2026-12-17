@@ -39,6 +39,7 @@ import {
   type QuizSessionPayload,
   type SrsWordItem,
   miniappApi,
+  openExternal,
   triggerHaptic,
 } from "./miniappApi";
 
@@ -146,15 +147,15 @@ export const MiniApp: React.FC = () => {
     try {
       const payload = await miniappApi.bootstrap();
       setData(payload);
-      if (payload.categories.length > 0 && openCatId === null) {
-        setOpenCatId(payload.categories[0].id);
+      if (payload.categories.length > 0) {
+        setOpenCatId((prev) => (prev === null ? payload.categories[0].id : prev));
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : "Ma'lumot yuklanmadi", "error");
     } finally {
       setLoading(false);
     }
-  }, [notify, openCatId]);
+  }, [notify]);
 
   const loadErrors = useCallback(async () => {
     setErrorsLoading(true);
@@ -168,7 +169,7 @@ export const MiniApp: React.FC = () => {
     }
   }, []);
 
-  const loadCardsAndSrs = useCallback(async (kind = cardKind, q = cardQuery) => {
+  const loadCardsAndSrs = useCallback(async (kind: string, q: string) => {
     try {
       const res = await miniappApi.getCards(kind, q);
       setCards(res.cards);
@@ -176,9 +177,22 @@ export const MiniApp: React.FC = () => {
     } catch {
       // ignore silently
     }
-  }, [cardKind, cardQuery]);
+  }, []);
 
+  // Card search: wait until typing pauses instead of one request per keystroke.
+  const cardSearchTimer = useRef<number | null>(null);
+  const scheduleCardSearch = (kind: string, q: string) => {
+    if (cardSearchTimer.current) window.clearTimeout(cardSearchTimer.current);
+    cardSearchTimer.current = window.setTimeout(() => void loadCardsAndSrs(kind, q), 350);
+  };
+
+  // One-time start-up. It used to list theme and openCatId-dependent callbacks
+  // as dependencies, so toggling the theme, opening a section or typing in a
+  // search box re-downloaded everything.
+  const startedRef = useRef(false);
   useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
     if (!localStorage.getItem("lp_mini_bright_v1")) {
       localStorage.setItem("lp_mini_bright_v1", "1");
       if (theme === "dark") {
@@ -273,6 +287,7 @@ export const MiniApp: React.FC = () => {
       }
       setData((prev) => (prev ? { ...prev, profile: res.profile } : prev));
     } catch (err) {
+      setChosenOpt(null); // let the learner try again
       notify(err instanceof Error ? err.message : "Javob yuborilmadi", "error");
     }
   };
@@ -410,9 +425,6 @@ export const MiniApp: React.FC = () => {
                 <span className="truncate text-sm font-bold tracking-tight text-slate-950 dark:text-white">
                   Zulayho Teaches English
                 </span>
-                <span className="hidden rounded-full bg-[#D4A843]/20 px-2 py-0.5 text-[10px] font-bold text-[#9A7418] dark:text-[#E7C266] sm:inline-block">
-                  Navy · Gold
-                </span>
               </div>
               <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {profile ? `${profile.cefr} · ${profile.ielts_band}` : "Yuklanmoqda..."}
@@ -504,6 +516,10 @@ export const MiniApp: React.FC = () => {
                       href="https://t.me/Xoldarxojayev"
                       target="_blank"
                       rel="noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        openExternal("https://t.me/Xoldarxojayev");
+                      }}
                       className="btn-push inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-3 text-xs font-bold text-white shadow-md"
                     >
                       <Crown className="h-4 w-4" />
@@ -770,6 +786,14 @@ export const MiniApp: React.FC = () => {
           <>
             {tab === "home" && data && profile && (
               <div className="space-y-4">
+                {/* Opened without Telegram identity: results go to a shared guest account */}
+                {!data.actor.is_telegram && (
+                  <section className="rounded-2xl border border-amber-400/60 bg-amber-100/80 p-3 text-xs font-semibold text-amber-900 dark:bg-amber-500/15 dark:text-amber-200">
+                    Siz mehmon rejimidasiz — natijalaringiz saqlanmaydi. Mini App'ni @{data.actor.bot_username} botidagi
+                    “Mini App” tugmasi orqali oching.
+                  </section>
+                )}
+
                 {/* 10-Question Placement Test Banner for new learners */}
                 {profile.answered_count === 0 && (
                   <section className="glass-panel rounded-3xl border-2 border-sky-400/50 bg-gradient-to-r from-sky-500/15 via-indigo-500/10 to-emerald-500/15 p-5">
@@ -808,7 +832,7 @@ export const MiniApp: React.FC = () => {
                         Salom, {profile.first_name}!
                       </h1>
                       <p className="mt-1 text-xs font-medium text-slate-500 dark:text-slate-400">
-                        Reyting #{profile.rank_pos} / {profile.total_users} · {data.stats.total_questions} ta C1/IELTS savol
+                        Reyting #{profile.rank_pos} / {profile.total_users} · {data.stats.total_questions} ta savol (A1–C1)
                       </p>
                     </div>
 
@@ -1332,7 +1356,7 @@ export const MiniApp: React.FC = () => {
                         value={cardQuery}
                         onChange={(e) => {
                           setCardQuery(e.target.value);
-                          void loadCardsAndSrs(cardKind, e.target.value);
+                          scheduleCardSearch(cardKind, e.target.value);
                         }}
                         placeholder="Ibora yoki tarjima qidiring..."
                         className="w-full rounded-xl border border-slate-900/10 bg-white/70 px-3 py-2 text-xs outline-none dark:border-white/10 dark:bg-white/[0.05]"
@@ -1397,6 +1421,10 @@ export const MiniApp: React.FC = () => {
                         href={`/api/miniapp/pdf/${g.kind}`}
                         target="_blank"
                         rel="noreferrer"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          openExternal(`/api/miniapp/pdf/${g.kind}`);
+                        }}
                         className="ed-card btn-push flex items-center justify-between gap-3 rounded-2xl p-3.5 transition hover:border-amber-500/40"
                       >
                         <div className="min-w-0">

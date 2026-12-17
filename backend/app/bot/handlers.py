@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import html
 import io
 import logging
@@ -63,6 +64,14 @@ _ACTIVE_QUIZ_STOPS: dict[int, asyncio.Event] = {}
 _ACTIVE_POLL_WAITS: dict[str, tuple[asyncio.Event, dict[str, Any]]] = {}
 
 
+def _shorten(text: str, limit: int) -> str:
+    """Cut text to limit with a single ellipsis, only when it is too long."""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip(" .") + "…"
+
+
 def _bar(pct: int, width: int = 10) -> str:
     filled = max(0, min(width, round(pct * width / 100)))
     return "█" * filled + "░" * (width - filled)
@@ -82,7 +91,7 @@ def _welcome_text(user: dict[str, Any]) -> str:
         f"🔥 Streak: <b>{user['streak_days']} kun</b>  ·  "
         f"⚡ XP: <b>{user['xp']}</b>  ·  "
         f"<b>{html.escape(badge)}</b>\n\n"
-        "Xalqaro ingliz tili (<b>CEFR B2–C1 &amp; IELTS</b>) bo‘yicha shaxsiy mashg‘ulot studiyangiz:\n\n"
+        "Ingliz tili (<b>A1 dan C1 gacha &amp; IELTS</b>) bo‘yicha shaxsiy mashg‘ulot studiyangiz:\n\n"
         "▸ <b>💬 Native Idioms &amp; Phrasal Verbs</b> — British Council va jonli C1 iboralari\n"
         "▸ <b>📝 Error Spotting &amp; Transformations</b> — imtihon tuzoqlari va Cambridge C1 mashqlar\n"
         "▸ <b>⚖️ Confusable Words &amp; Academic Style</b> — Affect/Effect, Lay/Lie, Hedging\n"
@@ -139,6 +148,8 @@ def _resolve_question_set(
         back_cb = f"cat:{unit['category_id']}" if unit else "menu:cats"
     elif kind == "custom":
         qz, all_qs = db.get_custom_quiz_with_questions(source_id)
+        if qz and qz["owner_tg_id"] != user_id and not db.is_admin(user_id):
+            return "Shaxsiy Quiz", "menu:my_quizzes", []
         title = qz["title"] if qz else "Shaxsiy Quiz"
         back_cb = "menu:my_quizzes"
     else:
@@ -187,6 +198,7 @@ def _render_feedback_card(res: dict[str, Any], session_id: str) -> tuple[str, An
     text = (
         f"🃏 <b>{html.escape(res['title'])}</b>\n"
         f"{dots}  <b>{res['answered_cnt']}/{res['total']}</b>  ·  🎯 {res['correct_cnt']} to‘g‘ri\n\n"
+        f"<i>{html.escape(q['prompt'])}</i>\n\n"
         f"{status_line}\n\n"
         f"💡 <b>Tahlil:</b> {expl}"
     )
@@ -204,19 +216,32 @@ def _render_summary_text(
     user_id: int,
     label: str = "🏁 Mashq yakunlandi!",
 ) -> tuple[str, int]:
-    cefr, pct, ielts_band = db.estimate_cefr_and_ielts(correct, answered)
+    pct = round(correct / answered * 100) if answered > 0 else 0
     err_total = db.count_pending_errors(user_id)
     weak_line = ""
     if wrong_topics:
         uniq = list(dict.fromkeys(wrong_topics))[:3]
         weak_line = "\n⚠️ <b>Mustahkamlash kerak:</b> " + ", ".join(html.escape(t) for t in uniq)
 
-    diag_block = (
-        f"\n🎓 <b>CEFR daraja taxmini:</b> {html.escape(cefr)}\n"
-        f"📊 <b>IELTS ko‘rsatkich taxmini:</b> {html.escape(ielts_band)}"
-        if answered > 0
-        else ""
-    )
+    # The level guess uses everything the learner has answered so far, not
+    # just this short session, and only once there are enough answers.
+    life = db.get_tg_user(user_id) or {}
+    life_answered = int(life.get("answered_count") or 0)
+    life_correct = int(life.get("correct_count") or 0)
+    diag_block = ""
+    if answered > 0:
+        if life_answered >= db.MIN_ANSWERS_FOR_ESTIMATE:
+            cefr, _, ielts_band = db.estimate_cefr_and_ielts(life_correct, life_answered)
+            diag_block = (
+                f"\n🎓 <b>CEFR daraja taxmini:</b> {html.escape(cefr)}\n"
+                f"📊 <b>IELTS ko‘rsatkich taxmini:</b> {html.escape(ielts_band)}\n"
+                f"<i>(jami {life_answered} ta javob asosida)</i>"
+            )
+        else:
+            diag_block = (
+                f"\n🎓 <b>Daraja taxmini:</b> kamida {db.MIN_ANSWERS_FOR_ESTIMATE} ta savol kerak "
+                f"(hozir {life_answered} ta)"
+            )
     txt = (
         f"<b>{label}</b>\n\n"
         f"📘 <b>{html.escape(title)}</b>\n"
@@ -260,6 +285,7 @@ async def _launch_poll_sequence(
     )
 
     stats_tracker: dict[str, Any] = {"answered": 0, "correct": 0, "xp": 0, "wrong_topics": []}
+    open_poll_msg_id: int | None = None
     try:
         for idx, q in enumerate(questions, 1):
             if stop_event.is_set():
@@ -285,6 +311,7 @@ async def _launch_poll_sequence(
             )
 
             poll_id = poll_msg.poll.id
+            open_poll_msg_id = poll_msg.message_id
             db.record_poll_dispatch(
                 poll_id=poll_id,
                 tg_id=chat_id,
@@ -316,6 +343,11 @@ async def _launch_poll_sequence(
                     await asyncio.sleep(1.0)
             finally:
                 _ACTIVE_POLL_WAITS.pop(poll_id, None)
+
+        if stop_event.is_set() and open_poll_msg_id is not None:
+            # Close the poll that is still open instead of letting it run out its 30s.
+            with suppress(Exception):
+                await bot.stop_poll(chat_id=chat_id, message_id=open_poll_msg_id)
 
         with suppress(TelegramBadRequest):
             await bot.edit_message_reply_markup(chat_id=chat_id, message_id=ctrl_msg.message_id, reply_markup=None)
@@ -375,6 +407,19 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
         _welcome_text(user),
         reply_markup=keyboards.welcome_inline_keyboard(miniapp_url=miniapp_url),
         parse_mode="HTML",
+    )
+
+
+@router.message(F.text == keyboards.MINIAPP_REPLY_TEXT)
+async def msg_open_miniapp(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    settings = get_bot_settings()
+    if not settings.is_https_web:
+        await message.answer("Mini App hozircha mavjud emas.")
+        return
+    await message.answer(
+        "🚀 Mini App'ni quyidagi tugma orqali oching 👇",
+        reply_markup=keyboards.miniapp_open_keyboard(f"{settings.public_web_url}/miniapp"),
     )
 
 
@@ -465,7 +510,7 @@ async def _send_error_lab(chat_id: int, tg_id: int, bot: Bot) -> None:
         )
     else:
         preview = "\n".join(
-            f"{i + 1}. <i>{html.escape(e['prompt'][:72])}...</i> (xato: {e['wrong_count']}×)"
+            f"{i + 1}. <i>{html.escape(_shorten(e['prompt'], 72))}</i> (xato: {e['wrong_count']}×)"
             for i, e in enumerate(errs[:5])
         )
         text = (
@@ -558,6 +603,8 @@ async def _send_live_word_audio(message: Message, raw_word: str) -> None:
     if info.get("found"):
         ipa = f"  <code>{html.escape(info['ipa'])}</code>" if info.get("ipa") else ""
         lines = [f"🎙 <b>{html.escape(info['word'])}</b>{ipa}"]
+        if info.get("base_word"):
+            lines.append(f"<i>(«{html.escape(info['base_word'])}» so‘zidan yasalgan)</i>")
         for m in info.get("meanings", []):
             pos = html.escape(m["pos"])
             defn = html.escape(m["definition"][:180])
@@ -566,10 +613,16 @@ async def _send_live_word_audio(message: Message, raw_word: str) -> None:
                 lines.append(f"  💬 <i>«{html.escape(m['example'][:150])}»</i>")
         await message.answer("\n".join(lines), parse_mode="HTML")
     else:
-        await message.answer(f"🎙 <b>{html.escape(word_to_say)}</b> — talaffuz tayyorlanmoqda...", parse_mode="HTML")
+        await message.answer(
+            f"🎙 <b>{html.escape(word_to_say)}</b>\n"
+            "📖 Bu so‘z lug‘atda topilmadi — ma’nosi va IPA yo‘q, faqat talaffuzini yuboraman.",
+            parse_mode="HTML",
+        )
 
     audio_bytes = await vocab_service.synthesize_pronunciation_mp3(word_to_say)
-    if audio_bytes:
+    if not audio_bytes:
+        await message.answer("🔇 Talaffuz audiosini hozir yaratib bo‘lmadi. Birozdan keyin qayta urinib ko‘ring.")
+    else:
         ipa_suffix = f" ({info['ipa']})" if info.get("ipa") else ""
         await message.answer_audio(
             BufferedInputFile(audio_bytes, filename=f"{word_to_say}.mp3"),
@@ -864,7 +917,7 @@ async def cb_categories(cb: CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("cat:"))
 async def cb_category_units(cb: CallbackQuery) -> None:
     cat_id = int(cb.data.split(":")[1])
-    await _ensure_user(cb)
+    user, _ = await _ensure_user(cb)
     cat = db.get_bot_category(cat_id)
     units = db.list_category_units(cat_id)
     if not cat:
@@ -874,7 +927,10 @@ async def cb_category_units(cb: CallbackQuery) -> None:
     await _safe_edit(
         cb,
         f"<b>{html.escape(cat['title'])}</b>\n<i>{html.escape(cat['description'])}</i>\n\nUnitni tanlang:",
-        keyboards.units_keyboard(units),
+        keyboards.units_keyboard(
+            units,
+            has_full_access=bool(user.get("vip_unlocked", 0)) or db.is_admin(cb.from_user.id),
+        ),
     )
 
 
@@ -946,7 +1002,7 @@ async def cb_start_inline_card_quiz(cb: CallbackQuery) -> None:
         await _safe_answer(cb, "Sessiya xatosi", show_alert=True)
         return
 
-    await _safe_answer(cb, "Kartochka boshlandi!")
+    await _safe_answer(cb, "Mashq boshlandi!")
     txt, kb = _render_question_card(sess, 0)
     await _safe_edit(cb, txt, kb)
 
@@ -1360,7 +1416,7 @@ async def msg_custom_quiz_title(message: Message, state: FSMContext) -> None:
 async def cb_myq_view(cb: CallbackQuery) -> None:
     quiz_id = int(cb.data.split(":")[2])
     qz, qs = db.get_custom_quiz_with_questions(quiz_id)
-    if not qz:
+    if not qz or (qz["owner_tg_id"] != cb.from_user.id and not db.is_admin(cb.from_user.id)):
         await _safe_answer(cb, "Topilmadi", show_alert=True)
         return
     await _safe_answer(cb)
@@ -1475,7 +1531,7 @@ NUDGE_MESSAGES = [
 
 
 async def inactivity_nudge_worker(bot: Bot) -> None:
-    """Send a gentle motivational reminder if a learner is inactive for 20+ minutes."""
+    """One gentle reminder per idle stretch (3h+ idle, daytime in Tashkent only)."""
     import random
 
     settings = get_bot_settings()
@@ -1483,6 +1539,10 @@ async def inactivity_nudge_worker(bot: Bot) -> None:
     while True:
         try:
             await asyncio.sleep(60)
+            # No reminders at night in Tashkent (people were woken at 2-3 am).
+            local_hour = datetime.now(db.TASHKENT_TZ).hour
+            if not 9 <= local_hour < 21:
+                continue
             users = db.list_inactive_users_for_nudge(idle_minutes=180, cooldown_hours=3)
             for u in users:
                 msg = random.choice(NUDGE_MESSAGES).format(
@@ -1545,3 +1605,18 @@ async def msg_direct_document_to_quiz(message: Message, state: FSMContext) -> No
         return
     await state.update_data(draft_questions=[], draft_source_name="Fayldan quiz")
     await msg_custom_quiz_file(message, state)
+
+
+@router.message(F.text, F.chat.type == "private")
+async def msg_unhandled_text(message: Message, state: FSMContext) -> None:
+    """Answer text no other handler took, instead of staying silent."""
+    settings = get_bot_settings()
+    miniapp_url = f"{settings.public_web_url}/miniapp" if settings.is_https_web else None
+    await message.answer(
+        "🤔 Bu xabarni tushunmadim.\n\n"
+        "Pastdagi menyudan bo‘lim tanlang 👇\n"
+        "So‘z talaffuzi uchun: <code>/word so‘z</code>\n"
+        "Savol berish uchun: <code>/ai savolingiz</code>",
+        reply_markup=keyboards.main_reply_keyboard(miniapp_url=miniapp_url),
+        parse_mode="HTML",
+    )

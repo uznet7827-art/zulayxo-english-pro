@@ -24,15 +24,31 @@ async def lookup_word_with_audio(raw_word: str) -> dict[str, Any]:
     if not clean:
         return {"found": False, "word": raw_word}
 
+    # The free dictionary has no entry for many derived forms ("thoroughly"),
+    # so fall back to the base word when the exact form is missing.
+    candidates = [clean]
+    if clean.endswith("ily") and len(clean) > 5:
+        candidates.append(clean[:-3] + "y")
+    if clean.endswith("ly") and len(clean) > 4:
+        candidates.append(clean[:-2])
+    if clean.endswith("es") and len(clean) > 4:
+        candidates.append(clean[:-2])
+    if clean.endswith("s") and len(clean) > 3:
+        candidates.append(clean[:-1])
+
     try:
-        async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
-            res = await client.get(f"{DICT_API_URL}/{quote(clean)}")
-            if res.status_code != 200:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            entry = None
+            for cand in candidates:
+                res = await client.get(f"{DICT_API_URL}/{quote(cand)}")
+                if res.status_code != 200:
+                    continue
+                data = res.json()
+                if isinstance(data, list) and data:
+                    entry = data[0]
+                    break
+            if entry is None:
                 return {"found": False, "word": clean}
-            data = res.json()
-            if not isinstance(data, list) or not data:
-                return {"found": False, "word": clean}
-            entry = data[0]
 
             ipa = entry.get("phonetic") or ""
             for p in entry.get("phonetics", []):
@@ -53,9 +69,11 @@ async def lookup_word_with_audio(raw_word: str) -> dict[str, Any]:
                         }
                     )
 
+            base_word = entry.get("word", clean)
             return {
                 "found": True,
-                "word": entry.get("word", clean),
+                "word": clean,
+                "base_word": base_word if base_word.lower() != clean else "",
                 "ipa": ipa,
                 "meanings": meanings,
             }

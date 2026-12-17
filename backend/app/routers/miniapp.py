@@ -38,9 +38,11 @@ from ..bot.db import (
     list_error_notebook,
     list_srs_vocabulary,
     record_srs_review,
+    resolve_answer_key,
     save_custom_quiz,
     search_english_cards,
     upsert_tg_user,
+    GUEST_TG_ID,
 )
 from ..bot.pdf_gen import generate_study_pdf
 from ..bot.quiz_parser import parse_quiz_bytes, parse_quiz_from_text
@@ -48,7 +50,6 @@ from ..bot.vocab_service import lookup_word_with_audio, synthesize_pronunciation
 
 router = APIRouter(prefix="/api/miniapp", tags=["miniapp"])
 
-GUEST_TG_ID = 99000001
 ALLOWED_PDF_KINDS = {"idioms_cards", "vocab", "collocations", "grammar"}
 
 
@@ -235,7 +236,7 @@ def miniapp_get_quiz(
     elif mode == "diag20":
         title, questions = "Diagnostic Test · 20 savol", get_diagnostic_20_questions()
     elif mode == "daily10":
-        title, questions = "Kunlik 10 talik mashq", get_daily_10_questions()
+        title, questions = "Kunlik 10 savol Sprint", get_daily_10_questions()
     elif mode == "marathon50":
         title, questions = "50 savollik marafon", get_marathon_50_questions()
     elif mode == "errors":
@@ -259,7 +260,8 @@ def miniapp_get_quiz(
         if source_id is None:
             raise HTTPException(status_code=400, detail="Quiz ID ko'rsatilmagan.")
         qz, questions = get_custom_quiz_with_questions(source_id)
-        if not qz:
+        # A custom quiz belongs to its author: others could open any quiz by guessing its ID.
+        if not qz or (qz["owner_tg_id"] != tg_id and tg_id not in get_bot_settings().admin_chat_ids):
             raise HTTPException(status_code=404, detail="Custom quiz topilmadi.")
         title = qz["title"]
     else:
@@ -282,7 +284,13 @@ def miniapp_submit_answer(
     actor: dict[str, Any] = Depends(resolve_miniapp_actor),
 ) -> dict[str, Any]:
     tg_id = actor["tg_id"]
-    is_correct = payload.chosen_option == payload.correct_index
+    # Never trust the client's correct_index: take the key from the server's banks.
+    key = resolve_answer_key(tg_id, payload.prompt)
+    if key is None:
+        raise HTTPException(status_code=400, detail="Savol topilmadi. Mashqni qaytadan oching.")
+    correct_index = key["correct_index"]
+    explanation = key["explanation"] or payload.explanation
+    is_correct = payload.chosen_option == correct_index
     with db_session() as conn:
         xp_gain = _apply_answer_metrics(
             conn,
@@ -291,16 +299,16 @@ def miniapp_submit_answer(
             first_name=actor["first_name"],
             is_correct=is_correct,
             prompt=payload.prompt,
-            options=payload.options,
-            correct_index=payload.correct_index,
-            explanation=payload.explanation,
+            options=key["options"] or payload.options,
+            correct_index=correct_index,
+            explanation=explanation,
             topic_label=payload.topic_label or "Umumiy",
         )
     return {
         "is_correct": is_correct,
         "xp_gain": xp_gain,
-        "correct_index": payload.correct_index,
-        "explanation": payload.explanation,
+        "correct_index": correct_index,
+        "explanation": explanation,
         "profile": _serialize_profile(tg_id),
     }
 

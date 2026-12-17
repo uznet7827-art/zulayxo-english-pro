@@ -141,6 +141,8 @@ declare global {
       WebApp?: {
         initData?: string;
         ready?: () => void;
+        openLink?: (url: string) => void;
+        openTelegramLink?: (url: string) => void;
         expand?: () => void;
         colorScheme?: "light" | "dark";
         HapticFeedback?: {
@@ -155,6 +157,29 @@ declare global {
 
 export function getTelegramInitData(): string {
   return window.Telegram?.WebApp?.initData || "";
+}
+
+/**
+ * Open a link from inside Telegram. A plain <a target="_blank"> is ignored or
+ * opens badly in the Telegram in-app webview (PDFs, t.me links), so use the
+ * WebApp API there and fall back to window.open in a normal browser.
+ */
+export function openExternal(url: string): void {
+  const absolute = new URL(url, window.location.href).toString();
+  const wa = window.Telegram?.WebApp;
+  try {
+    if (absolute.startsWith("https://t.me/") && wa?.openTelegramLink) {
+      wa.openTelegramLink(absolute);
+      return;
+    }
+    if (wa?.openLink && getTelegramInitData()) {
+      wa.openLink(absolute);
+      return;
+    }
+  } catch {
+    // fall through to the browser
+  }
+  window.open(absolute, "_blank", "noopener,noreferrer");
 }
 
 export function triggerHaptic(type: "light" | "medium" | "success" | "error") {
