@@ -401,10 +401,12 @@ def save_draft_keyboard(draft_count: int) -> InlineKeyboardMarkup:
     )
 
 
-def admin_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="📊 Statistikani yangilash", callback_data="adm:refresh")],
-            [InlineKeyboardButton(text="📢 Barcha a'zolarga xabar", callback_data="adm:broadcast")],
-        ]
-    )
+def admin_keyboard(admin_url: str | None = None) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if admin_url and admin_url.lower().startswith("https://"):
+        rows.append([InlineKeyboardButton(text="👑 Admin Studio", web_app=WebAppInfo(url=admin_url))])
+    rows += [
+        [InlineKeyboardButton(text="📊 Statistikani yangilash", callback_data="adm:refresh")],
+        [InlineKeyboardButton(text="📢 Barcha a'zolarga xabar", callback_data="adm:broadcast")],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)

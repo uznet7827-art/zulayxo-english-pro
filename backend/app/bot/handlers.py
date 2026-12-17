@@ -65,6 +65,20 @@ class AiTutorState(StatesGroup):
 
 
 _ACTIVE_QUIZ_STOPS: dict[int, asyncio.Event] = {}
+# Poll runs used to keep sending all questions (up to 50 x 31s) even when
+# nobody answered. They now stop by themselves after this many unanswered polls.
+POLL_MAX_UNANSWERED = 2
+POLL_WAIT_PRIVATE = 31.0
+POLL_WAIT_GROUP = 22.0
+
+
+def _stop_active_poll(chat_id: int) -> bool:
+    """Stop the poll run going on in this chat, if any."""
+    ev = _ACTIVE_QUIZ_STOPS.get(chat_id)
+    if ev and not ev.is_set():
+        ev.set()
+        return True
+    return False
 _ACTIVE_POLL_WAITS: dict[str, tuple[asyncio.Event, dict[str, Any]]] = {}
 
 
@@ -284,6 +298,8 @@ async def _launch_poll_sequence(
 
     stats_tracker: dict[str, Any] = {"answered": 0, "correct": 0, "xp": 0, "wrong_topics": []}
     open_poll_msg_id: int | None = None
+    unanswered_in_row = 0
+    idle_stopped = False
     try:
         for idx, q in enumerate(questions, 1):
             if stop_event.is_set():
@@ -306,6 +322,7 @@ async def _launch_poll_sequence(
                 explanation=expl,
                 is_anonymous=False,
                 open_period=30,
+                reply_markup=keyboards.poll_stop_keyboard(chat_id),
             )
 
             poll_id = poll_msg.poll.id
@@ -324,7 +341,7 @@ async def _launch_poll_sequence(
 
             answered_ev = asyncio.Event()
             _ACTIVE_POLL_WAITS[poll_id] = (answered_ev, stats_tracker)
-            wait_timeout = 31.0 if chat_type == "private" else 22.0
+            wait_timeout = POLL_WAIT_PRIVATE if chat_type == "private" else POLL_WAIT_GROUP
             stop_task = asyncio.create_task(stop_event.wait())
             ans_task = asyncio.create_task(answered_ev.wait())
             try:
@@ -337,12 +354,19 @@ async def _launch_poll_sequence(
                     p.cancel()
                 if stop_event.is_set():
                     break
-                if ans_task in done and idx < total:
-                    await asyncio.sleep(1.0)
+                if ans_task in done:
+                    unanswered_in_row = 0
+                    if idx < total:
+                        await asyncio.sleep(1.0)
+                elif chat_type == "private":
+                    unanswered_in_row += 1
+                    if unanswered_in_row >= POLL_MAX_UNANSWERED:
+                        idle_stopped = True
+                        break
             finally:
                 _ACTIVE_POLL_WAITS.pop(poll_id, None)
 
-        if stop_event.is_set() and open_poll_msg_id is not None:
+        if (stop_event.is_set() or idle_stopped) and open_poll_msg_id is not None:
             # Close the poll that is still open instead of letting it run out its 30s.
             with suppress(Exception):
                 await bot.stop_poll(chat_id=chat_id, message_id=open_poll_msg_id)
@@ -357,7 +381,13 @@ async def _launch_poll_sequence(
             xp_gain=int(stats_tracker["xp"]),
             wrong_topics=stats_tracker["wrong_topics"],
             user_id=user_id,
-            label="⏹ Poll to‘xtatildi" if stop_event.is_set() else "🏁 Poll Arena yakunlandi!",
+            label=(
+                "⏹ Poll to‘xtatildi"
+                if stop_event.is_set()
+                else "⏸ Javob bo‘lmagani uchun poll to‘xtatildi"
+                if idle_stopped
+                else "🏁 Poll Arena yakunlandi!"
+            ),
         )
         await bot.send_message(
             chat_id,
@@ -378,6 +408,7 @@ async def _launch_poll_sequence(
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
     await state.clear()
+    _stop_active_poll(message.chat.id)
     ref_id: int | None = None
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) > 1:
@@ -422,9 +453,18 @@ async def msg_open_miniapp(message: Message, state: FSMContext) -> None:
     )
 
 
+@router.message(Command("stop"))
+async def cmd_stop(message: Message) -> None:
+    if _stop_active_poll(message.chat.id):
+        await message.answer("⏹ Poll to‘xtatilmoqda...")
+    else:
+        await message.answer("Hozir ishlayotgan poll yo‘q.")
+
+
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext) -> None:
     await state.clear()
+    _stop_active_poll(message.chat.id)
     settings = get_bot_settings()
     miniapp_url = f"{settings.public_web_url}/miniapp" if settings.is_https_web else None
     await message.answer(
@@ -824,7 +864,9 @@ async def cmd_admin(message: Message, state: FSMContext) -> None:
     if not message.from_user or not db.is_admin(message.from_user.id):
         return
     await _ensure_user(message)
-    await message.answer(_format_admin_text(), reply_markup=keyboards.admin_keyboard(), parse_mode="HTML")
+    settings = get_bot_settings()
+    admin_url = f"{settings.public_web_url}/admin-app" if settings.is_https_web else None
+    await message.answer(_format_admin_text(), reply_markup=keyboards.admin_keyboard(admin_url), parse_mode="HTML")
 
 
 def _format_admin_text() -> str:
@@ -846,7 +888,9 @@ async def cb_admin_refresh(cb: CallbackQuery) -> None:
         await _safe_answer(cb)
         return
     await _safe_answer(cb, "Yangilandi")
-    await _safe_edit(cb, _format_admin_text(), keyboards.admin_keyboard())
+    settings = get_bot_settings()
+    admin_url = f"{settings.public_web_url}/admin-app" if settings.is_https_web else None
+    await _safe_edit(cb, _format_admin_text(), keyboards.admin_keyboard(admin_url))
 
 
 @router.callback_query(F.data == "adm:broadcast")
@@ -1092,12 +1136,10 @@ async def cb_run_poll_quiz(cb: CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("stop:"))
 async def cb_stop_quiz(cb: CallbackQuery) -> None:
     chat_id = int(cb.data.split(":")[1])
-    ev = _ACTIVE_QUIZ_STOPS.get(chat_id)
-    if ev:
-        ev.set()
+    if _stop_active_poll(chat_id):
         await _safe_answer(cb, "To‘xtatilmoqda...")
     else:
-        await _safe_answer(cb, "Faol poll topilmadi")
+        await _safe_answer(cb, "Bu poll allaqachon tugagan")
 
 
 @router.callback_query(F.data == "menu:errors")
@@ -1468,6 +1510,7 @@ BOT_COMMANDS = [
     BotCommand(command="myquiz", description="Word/PDF/AI quiz yaratish"),
     BotCommand(command="ai", description="AI Ustoz — savol-javob"),
     BotCommand(command="status", description="Profil & CEFR Radari"),
+    BotCommand(command="stop", description="Ishlayotgan poll'ni to'xtatish"),
     BotCommand(command="help", description="Yordam"),
 ]
 

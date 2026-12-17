@@ -116,3 +116,31 @@ def test_texts_and_buttons_change_live(monkeypatch) -> None:
 def test_nudge_variants_split_on_dashes() -> None:
     parts = texts.variants("nudges")
     assert len(parts) == 4 and all("{name}" in p for p in parts)
+
+
+def test_admin_panel_accepts_either_bot_and_rejects_non_admins(monkeypatch) -> None:
+    import hashlib
+    import hmac
+    import json
+    import time
+    from urllib.parse import urlencode
+
+    def init_data(token: str, uid: int) -> str:
+        pairs = {"auth_date": str(int(time.time())), "user": json.dumps({"id": uid, "first_name": "A"})}
+        check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+        secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+        pairs["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        return urlencode(pairs)
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "111:MAIN")
+    monkeypatch.setenv("ADMIN_BOT_TOKEN", "222:ADMIN")
+    admin_id = 5394928008
+    with _client(monkeypatch) as client:
+        fwd = {"X-Forwarded-For": "1.2.3.4"}
+        for token in ("222:ADMIN", "111:MAIN"):
+            res = client.get(f"{A}/texts", headers={**fwd, "X-Telegram-Init-Data": init_data(token, admin_id)})
+            assert res.status_code == 200, token
+        forged = client.get(f"{A}/texts", headers={**fwd, "X-Telegram-Init-Data": init_data("999:OTHER", admin_id)})
+        assert forged.status_code == 401
+        stranger = client.get(f"{A}/texts", headers={**fwd, "X-Telegram-Init-Data": init_data("111:MAIN", 42)})
+        assert stranger.status_code == 403

@@ -63,6 +63,7 @@ _DEFS: list[TextDef] = [
         "/pdf — PDF Kutubxona\n"
         "/myquiz — Word/Excel/PDF/AI quiz yaratish\n"
         "/ai savol — AI Ustozdan so‘rash\n"
+        "/stop — ishlayotgan poll'ni to‘xtatish\n"
         "/status — Profil & CEFR Radari",
         ("brand",), 3500,
     ),

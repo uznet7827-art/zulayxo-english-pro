@@ -25,7 +25,31 @@ from .database import init_db
 from .routers import admin, admin_app, auth, courses, dictionary, exams, miniapp, search
 from .seed import seed_database
 
+# Without this, warnings and errors from the bot (logger.exception etc.) never
+# reached the Render logs, so failures were invisible.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logging.getLogger("aiogram.event").setLevel(logging.WARNING)
 logger = logging.getLogger("linguapeak.api")
+
+# Updates are handled in the background so Telegram gets its 200 at once.
+# Before, the webhook only answered after the handler finished (AI answers,
+# MP3s, PDFs), so every user's next message waited in Telegram's queue.
+_background_updates: set[asyncio.Task] = set()
+
+
+def _feed_in_background(dp, bot, update: Update, label: str) -> None:
+    async def _run() -> None:
+        try:
+            await dp.feed_update(bot, update)
+        except Exception:
+            logger.exception("%s update %s failed", label, update.update_id)
+
+    task = asyncio.create_task(_run())
+    _background_updates.add(task)
+    task.add_done_callback(_background_updates.discard)
 STARTED_AT = time.time()
 
 
@@ -91,7 +115,9 @@ async def lifespan(app: FastAPI):
         app.state.admin_bot = abot
         app.state.admin_dp = adp
         if _should_use_webhook(settings):
-            with suppress(Exception):
+            # This used to fail silently, leaving the admin bot deaf with no trace.
+            try:
+                me = await abot.get_me()
                 await abot.set_webhook(
                     url=f"{settings.webhook_base_url}/api/telegram/admin-webhook",
                     secret_token=settings.webhook_secret,
@@ -99,6 +125,11 @@ async def lifespan(app: FastAPI):
                     allowed_updates=adp.resolve_used_update_types(),
                 )
                 await setup_admin_bot_profile(abot)
+                logger.info("Admin bot webhook ulandi: @%s", me.username)
+            except Exception:
+                logger.exception(
+                    "Admin botni ulab bo'lmadi: ADMIN_BOT_TOKEN ni tekshiring (BotFather'dagi token bilan bir xilmi?)"
+                )
         elif _should_poll_inside_web(settings):
             with suppress(Exception):
                 await abot.delete_webhook(drop_pending_updates=False)
@@ -118,6 +149,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if _background_updates:
+            with suppress(Exception):
+                await asyncio.wait(list(_background_updates), timeout=10)
         if backup_task:
             backup_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -239,7 +273,7 @@ async def telegram_webhook(
 
     payload = await request.json()
     update = Update.model_validate(payload, context={"bot": bot})
-    await dp.feed_update(bot, update)
+    _feed_in_background(dp, bot, update, "Main bot")
     return {"ok": True}
 
 
@@ -259,7 +293,7 @@ async def telegram_admin_webhook(
         return {"ok": False}
     payload = await request.json()
     update = Update.model_validate(payload, context={"bot": abot})
-    await adp.feed_update(abot, update)
+    _feed_in_background(adp, abot, update, "Admin bot")
     return {"ok": True}
 
 

@@ -107,9 +107,21 @@ def resolve_admin_actor(
     x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"),
 ) -> dict[str, Any]:
     settings = get_bot_settings()
-    admin_token = os.environ.get("ADMIN_BOT_TOKEN", "").strip() or settings.token
     if x_telegram_init_data and x_telegram_init_data.strip():
-        actor = _verify_telegram_init_data(x_telegram_init_data.strip(), admin_token)
+        # The panel can be opened from the admin bot or from the main bot's /admin.
+        tokens = [t for t in (os.environ.get("ADMIN_BOT_TOKEN", "").strip(), settings.token) if t]
+        actor = None
+        for token in tokens:
+            try:
+                actor = _verify_telegram_init_data(x_telegram_init_data.strip(), token)
+                break
+            except HTTPException:
+                continue
+        if actor is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Telegram imzosi tekshirilmadi. Panelni bot ichidagi «Admin Studio» tugmasi orqali qayta oching.",
+            )
         if actor["tg_id"] not in settings.admin_chat_ids:
             raise HTTPException(
                 status_code=403,
@@ -127,7 +139,10 @@ def resolve_admin_actor(
     )
     if is_direct_local:
         return {"tg_id": settings.admin_chat_ids[0], "first_name": "Admin Preview", "is_telegram": False}
-    raise HTTPException(status_code=401, detail="Admin autentifikatsiyasi talab qilinadi.")
+    raise HTTPException(
+        status_code=401,
+        detail="Telegram ma'lumoti kelmadi. Panelni bot ichidagi «👑 Admin Studio» (yoki «Admin App») tugmasi orqali oching.",
+    )
 
 
 @router.get("/overview")
