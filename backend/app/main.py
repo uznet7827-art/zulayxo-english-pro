@@ -32,6 +32,9 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logging.getLogger("aiogram.event").setLevel(logging.WARNING)
+# httpx logs every request URL, and Telegram URLs contain the bot token.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("linguapeak.api")
 
 # Updates are handled in the background so Telegram gets its 200 at once.
