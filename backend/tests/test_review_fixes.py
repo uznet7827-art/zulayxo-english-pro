@@ -94,3 +94,17 @@ def test_unhandled_text_handler_is_registered_last() -> None:
     names = [h.callback.__name__ for h in handlers.router.message.handlers]
     assert names[-1] == "msg_unhandled_text"
     assert "msg_open_miniapp" in names
+
+
+def test_app_page_is_not_cached_between_deploys() -> None:
+    from fastapi.testclient import TestClient
+
+    from app.config import FRONTEND_DIST_DIR
+    from app.main import app
+
+    if not (FRONTEND_DIST_DIR / "index.html").exists():
+        return  # frontend not built in this environment
+    with TestClient(app) as client:
+        res = client.get("/miniapp")
+        assert res.status_code == 200
+        assert "no-cache" in res.headers.get("cache-control", "")

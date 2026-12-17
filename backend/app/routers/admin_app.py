@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
+from ..bot import texts
 from ..bot.ai_service import generate_quiz_from_plain_text_ai
 from ..bot.config import get_bot_settings
 from ..bot.db import (
@@ -40,6 +41,7 @@ class UnitUpdate(BaseModel):
     title: str = Field(..., min_length=2, max_length=100)
     is_free: int = Field(default=1, ge=0, le=1)
     rule_uz: str = Field(default="", max_length=3000)
+    unit_number: int | None = Field(default=None, ge=1, le=99)
 
 
 class QuestionCreate(BaseModel):
@@ -48,6 +50,56 @@ class QuestionCreate(BaseModel):
     options: list[str] = Field(..., min_length=2, max_length=4)
     correct_index: int = Field(..., ge=0, le=3)
     explanation: str = Field(default="", max_length=250)
+
+
+class QuestionUpdate(BaseModel):
+    prompt: str = Field(..., min_length=3, max_length=300)
+    options: list[str] = Field(..., min_length=2, max_length=4)
+    correct_index: int = Field(..., ge=0, le=3)
+    explanation: str = Field(default="", max_length=250)
+
+
+class CategoryUpdate(BaseModel):
+    title: str = Field(..., min_length=2, max_length=80)
+    description: str = Field(default="", max_length=200)
+
+
+class MovePayload(BaseModel):
+    direction: str = Field(..., pattern="^(up|down)$")
+
+
+class CardPayload(BaseModel):
+    kind: str = Field(default="idiom", pattern="^(idiom|phrasal|nuance)$")
+    term_en: str = Field(..., min_length=1, max_length=120)
+    short_uz: str = Field(..., min_length=1, max_length=200)
+    explanation_uz: str = Field(..., min_length=1, max_length=1500)
+    example_text: str = Field(default="", max_length=500)
+
+
+class VocabPayload(BaseModel):
+    unit_id: int = Field(..., ge=1)
+    word: str = Field(..., min_length=1, max_length=80)
+    ipa: str = Field(default="", max_length=80)
+    part_of_speech: str = Field(default="noun", max_length=30)
+    translation_uz: str = Field(..., min_length=1, max_length=200)
+    definition_en: str = Field(..., min_length=1, max_length=400)
+    example_en: str = Field(..., min_length=1, max_length=300)
+    example_uz: str = Field(..., min_length=1, max_length=300)
+
+
+class TextPayload(BaseModel):
+    value: str = Field(..., max_length=4000)
+
+
+def _clean_options(options: list[str], correct_index: int) -> list[str]:
+    opts = [o.strip() for o in options]
+    if any(not o for o in opts):
+        raise HTTPException(status_code=400, detail="Variantlar bo'sh bo'lmasin.")
+    if len(set(o.lower() for o in opts)) != len(opts):
+        raise HTTPException(status_code=400, detail="Variantlar bir xil bo'lmasin.")
+    if correct_index >= len(opts):
+        raise HTTPException(status_code=400, detail="To'g'ri javob variantlar ichida bo'lishi kerak.")
+    return opts
 
 
 def resolve_admin_actor(
@@ -136,8 +188,8 @@ def admin_update_unit(
 ) -> dict[str, Any]:
     with db_session() as conn:
         res = conn.execute(
-            "UPDATE bot_units SET title = ?, is_free = ?, rule_uz = ? WHERE id = ?",
-            (payload.title.strip(), payload.is_free, payload.rule_uz.strip(), unit_id),
+            "UPDATE bot_units SET title = ?, is_free = ?, rule_uz = ?, unit_number = COALESCE(?, unit_number) WHERE id = ?",
+            (payload.title.strip(), payload.is_free, payload.rule_uz.strip(), payload.unit_number, unit_id),
         )
         if res.rowcount == 0:
             raise HTTPException(status_code=404, detail="Dars topilmadi.")
@@ -149,13 +201,16 @@ def admin_create_question(
     payload: QuestionCreate,
     _: dict[str, Any] = Depends(resolve_admin_actor),
 ) -> dict[str, Any]:
+    opts = _clean_options(payload.options, payload.correct_index)
     with db_session() as conn:
+        if not conn.execute("SELECT 1 FROM bot_units WHERE id = ?", (payload.unit_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Dars topilmadi.")
         cur = conn.execute(
             "INSERT INTO bot_questions (unit_id, prompt, options_json, correct_index, explanation) VALUES (?, ?, ?, ?, ?)",
             (
                 payload.unit_id,
                 payload.prompt.strip(),
-                json.dumps([o.strip() for o in payload.options], ensure_ascii=False),
+                json.dumps(opts, ensure_ascii=False),
                 payload.correct_index,
                 payload.explanation.strip(),
             ),
@@ -211,3 +266,251 @@ def admin_toggle_vip(
     if not ok:
         raise HTTPException(status_code=404, detail="Foydalanuvchi topilmadi.")
     return {"ok": True, "vip_unlocked": unlocked}
+
+
+# ---------------------------------------------------------------------------
+# Full editing: sections, lessons, questions
+# ---------------------------------------------------------------------------
+
+
+@router.put("/categories/{cat_id}")
+def admin_update_category(
+    cat_id: int, payload: CategoryUpdate, _: dict[str, Any] = Depends(resolve_admin_actor)
+) -> dict[str, Any]:
+    with db_session() as conn:
+        res = conn.execute(
+            "UPDATE bot_categories SET title = ?, description = ? WHERE id = ?",
+            (payload.title.strip(), payload.description.strip(), cat_id),
+        )
+        if res.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Bo'lim topilmadi.")
+    return {"ok": True}
+
+
+@router.delete("/categories/{cat_id}")
+def admin_delete_category(cat_id: int, _: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    with db_session() as conn:
+        total = conn.execute("SELECT COUNT(*) FROM bot_categories").fetchone()[0]
+        if total <= 1:
+            # With no sections left the bot would re-create the original course on restart.
+            raise HTTPException(status_code=400, detail="Kamida bitta bo'lim qolishi kerak.")
+        res = conn.execute("DELETE FROM bot_categories WHERE id = ?", (cat_id,))
+        if res.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Bo'lim topilmadi.")
+    return {"ok": True}
+
+
+@router.post("/categories/{cat_id}/move")
+def admin_move_category(
+    cat_id: int, payload: MovePayload, _: dict[str, Any] = Depends(resolve_admin_actor)
+) -> dict[str, Any]:
+    with db_session() as conn:
+        rows = [r["id"] for r in conn.execute("SELECT id FROM bot_categories ORDER BY sort_order ASC, id ASC")]
+        if cat_id not in rows:
+            raise HTTPException(status_code=404, detail="Bo'lim topilmadi.")
+        i = rows.index(cat_id)
+        j = i - 1 if payload.direction == "up" else i + 1
+        if 0 <= j < len(rows):
+            rows[i], rows[j] = rows[j], rows[i]
+        for order, rid in enumerate(rows, start=1):
+            conn.execute("UPDATE bot_categories SET sort_order = ? WHERE id = ?", (order, rid))
+    return {"ok": True}
+
+
+@router.delete("/units/{unit_id}")
+def admin_delete_unit(unit_id: int, _: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    with db_session() as conn:
+        res = conn.execute("DELETE FROM bot_units WHERE id = ?", (unit_id,))
+        if res.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Dars topilmadi.")
+    return {"ok": True}
+
+
+@router.get("/units/{unit_id}/questions")
+def admin_list_questions(unit_id: int, _: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    with db_session() as conn:
+        rows = conn.execute(
+            "SELECT id, prompt, options_json, correct_index, explanation FROM bot_questions WHERE unit_id = ? ORDER BY id ASC",
+            (unit_id,),
+        ).fetchall()
+    items = []
+    for r in rows:
+        d = dict(r)
+        d["options"] = json.loads(d.pop("options_json") or "[]")
+        items.append(d)
+    return {"questions": items}
+
+
+@router.put("/questions/{question_id}")
+def admin_update_question(
+    question_id: int, payload: QuestionUpdate, _: dict[str, Any] = Depends(resolve_admin_actor)
+) -> dict[str, Any]:
+    opts = _clean_options(payload.options, payload.correct_index)
+    with db_session() as conn:
+        res = conn.execute(
+            "UPDATE bot_questions SET prompt = ?, options_json = ?, correct_index = ?, explanation = ? WHERE id = ?",
+            (payload.prompt.strip(), json.dumps(opts, ensure_ascii=False), payload.correct_index,
+             payload.explanation.strip(), question_id),
+        )
+        if res.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Savol topilmadi.")
+    return {"ok": True}
+
+
+@router.delete("/questions/{question_id}")
+def admin_delete_question(question_id: int, _: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    with db_session() as conn:
+        res = conn.execute("DELETE FROM bot_questions WHERE id = ?", (question_id,))
+        if res.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Savol topilmadi.")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Idiom cards and SRS vocabulary
+# ---------------------------------------------------------------------------
+
+
+@router.get("/cards")
+def admin_list_cards(_: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    with db_session() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, term_en, short_uz, explanation_uz, example_text FROM english_cards ORDER BY kind, id"
+        ).fetchall()
+    return {"cards": [dict(r) for r in rows]}
+
+
+@router.post("/cards")
+def admin_create_card(payload: CardPayload, _: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    with db_session() as conn:
+        cur = conn.execute(
+            "INSERT INTO english_cards (kind, term_en, short_uz, explanation_uz, example_text) VALUES (?, ?, ?, ?, ?)",
+            (payload.kind, payload.term_en.strip(), payload.short_uz.strip(),
+             payload.explanation_uz.strip(), payload.example_text.strip()),
+        )
+    return {"id": cur.lastrowid, "ok": True}
+
+
+@router.put("/cards/{card_id}")
+def admin_update_card(
+    card_id: int, payload: CardPayload, _: dict[str, Any] = Depends(resolve_admin_actor)
+) -> dict[str, Any]:
+    with db_session() as conn:
+        res = conn.execute(
+            "UPDATE english_cards SET kind = ?, term_en = ?, short_uz = ?, explanation_uz = ?, example_text = ? WHERE id = ?",
+            (payload.kind, payload.term_en.strip(), payload.short_uz.strip(),
+             payload.explanation_uz.strip(), payload.example_text.strip(), card_id),
+        )
+        if res.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Karta topilmadi.")
+    return {"ok": True}
+
+
+@router.delete("/cards/{card_id}")
+def admin_delete_card(card_id: int, _: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    with db_session() as conn:
+        if conn.execute("SELECT COUNT(*) FROM english_cards").fetchone()[0] <= 1:
+            # An empty card table is refilled with the original cards on restart.
+            raise HTTPException(status_code=400, detail="Kamida bitta karta qolishi kerak.")
+        res = conn.execute("DELETE FROM english_cards WHERE id = ?", (card_id,))
+        if res.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Karta topilmadi.")
+    return {"ok": True}
+
+
+@router.get("/vocab")
+def admin_list_vocab(_: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    with db_session() as conn:
+        words = conn.execute(
+            """
+            SELECT v.id, v.unit_id, u.title_uz AS topic, v.word, v.ipa, v.part_of_speech,
+                   v.translation_uz, v.definition_en, v.example_en, v.example_uz
+            FROM vocabulary v JOIN units u ON u.id = v.unit_id
+            ORDER BY v.id
+            """
+        ).fetchall()
+        topics = conn.execute("SELECT id, title_uz FROM units ORDER BY id").fetchall()
+    return {"words": [dict(w) for w in words], "topics": [dict(t) for t in topics]}
+
+
+def _check_topic(conn, unit_id: int) -> None:
+    if not conn.execute("SELECT 1 FROM units WHERE id = ?", (unit_id,)).fetchone():
+        raise HTTPException(status_code=400, detail="Mavzu topilmadi.")
+
+
+@router.post("/vocab")
+def admin_create_vocab(payload: VocabPayload, _: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    with db_session() as conn:
+        _check_topic(conn, payload.unit_id)
+        cur = conn.execute(
+            """
+            INSERT INTO vocabulary (unit_id, word, ipa, part_of_speech, translation_uz, definition_en, example_en, example_uz)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (payload.unit_id, payload.word.strip(), payload.ipa.strip(), payload.part_of_speech.strip() or "noun",
+             payload.translation_uz.strip(), payload.definition_en.strip(), payload.example_en.strip(),
+             payload.example_uz.strip()),
+        )
+    return {"id": cur.lastrowid, "ok": True}
+
+
+@router.put("/vocab/{word_id}")
+def admin_update_vocab(
+    word_id: int, payload: VocabPayload, _: dict[str, Any] = Depends(resolve_admin_actor)
+) -> dict[str, Any]:
+    with db_session() as conn:
+        _check_topic(conn, payload.unit_id)
+        res = conn.execute(
+            """
+            UPDATE vocabulary SET unit_id = ?, word = ?, ipa = ?, part_of_speech = ?, translation_uz = ?,
+                   definition_en = ?, example_en = ?, example_uz = ?
+            WHERE id = ?
+            """,
+            (payload.unit_id, payload.word.strip(), payload.ipa.strip(), payload.part_of_speech.strip() or "noun",
+             payload.translation_uz.strip(), payload.definition_en.strip(), payload.example_en.strip(),
+             payload.example_uz.strip(), word_id),
+        )
+        if res.rowcount == 0:
+            raise HTTPException(status_code=404, detail="So'z topilmadi.")
+    return {"ok": True}
+
+
+@router.delete("/vocab/{word_id}")
+def admin_delete_vocab(word_id: int, _: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    with db_session() as conn:
+        conn.execute("DELETE FROM tg_srs_vocab WHERE word_id = ?", (word_id,))
+        res = conn.execute("DELETE FROM vocabulary WHERE id = ?", (word_id,))
+        if res.rowcount == 0:
+            raise HTTPException(status_code=404, detail="So'z topilmadi.")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Bot texts and button labels
+# ---------------------------------------------------------------------------
+
+
+@router.get("/texts")
+def admin_list_texts(_: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    return {"texts": texts.admin_listing()}
+
+
+@router.put("/texts/{key}")
+def admin_update_text(
+    key: str, payload: TextPayload, _: dict[str, Any] = Depends(resolve_admin_actor)
+) -> dict[str, Any]:
+    try:
+        texts.set_text(key, payload.value)
+    except texts.TextError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "value": texts.get(key)}
+
+
+@router.delete("/texts/{key}")
+def admin_reset_text(key: str, _: dict[str, Any] = Depends(resolve_admin_actor)) -> dict[str, Any]:
+    try:
+        texts.reset_text(key)
+    except texts.TextError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "value": texts.get(key)}
+

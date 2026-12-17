@@ -27,7 +27,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from . import db, keyboards, pdf_gen, quiz_parser, vocab_service
+from . import db, keyboards, texts, pdf_gen, quiz_parser, vocab_service
 from .config import BotSettings, get_bot_settings
 
 logger = logging.getLogger("linguapeak.bot")
@@ -60,6 +60,10 @@ class AdminBroadcastState(StatesGroup):
     waiting_text = State()
 
 
+class AiTutorState(StatesGroup):
+    chatting = State()
+
+
 _ACTIVE_QUIZ_STOPS: dict[int, asyncio.Event] = {}
 _ACTIVE_POLL_WAITS: dict[str, tuple[asyncio.Event, dict[str, Any]]] = {}
 
@@ -84,19 +88,13 @@ def _card_progress_dots(current: int, total: int, correct: int) -> str:
 
 
 def _welcome_text(user: dict[str, Any]) -> str:
-    name = html.escape(user.get("first_name") or "Learner")
-    badge = db.get_player_rank_badge(int(user["xp"]))
-    return (
-        f"✨ <b>{BRAND_DISPLAY_NAME} — {name}</b>\n\n"
-        f"🔥 Streak: <b>{user['streak_days']} kun</b>  ·  "
-        f"⚡ XP: <b>{user['xp']}</b>  ·  "
-        f"<b>{html.escape(badge)}</b>\n\n"
-        "Ingliz tili (<b>A1 dan C1 gacha &amp; IELTS</b>) bo‘yicha shaxsiy mashg‘ulot studiyangiz:\n\n"
-        "▸ <b>💬 Native Idioms &amp; Phrasal Verbs</b> — British Council va jonli C1 iboralari\n"
-        "▸ <b>📝 Error Spotting &amp; Transformations</b> — imtihon tuzoqlari va Cambridge C1 mashqlar\n"
-        "▸ <b>⚖️ Confusable Words &amp; Academic Style</b> — Affect/Effect, Lay/Lie, Hedging\n"
-        "▸ <b>🎙 Neyral MP3 Talaffuz &amp; SRS</b> — britancha ovozli lug‘at va bilim radari\n\n"
-        "Pastdagi studiya menyusidan boshlang 👇"
+    return texts.html_text(
+        "welcome",
+        name=user.get("first_name") or "Learner",
+        brand=BRAND_DISPLAY_NAME,
+        streak=user["streak_days"],
+        xp=user["xp"],
+        badge=db.get_player_rank_badge(int(user["xp"])),
     )
 
 
@@ -400,8 +398,9 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
     miniapp_url = f"{settings.public_web_url}/miniapp" if settings.is_https_web else None
 
     await message.answer(
-        "Studiya menyusi faol 👇",
+        texts.html_text("menu_ready"),
         reply_markup=keyboards.main_reply_keyboard(miniapp_url=miniapp_url),
+        parse_mode="HTML",
     )
     await message.answer(
         _welcome_text(user),
@@ -410,7 +409,7 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
     )
 
 
-@router.message(F.text == keyboards.MINIAPP_REPLY_TEXT)
+@router.message(texts.MenuButton("btn_miniapp"))
 async def msg_open_miniapp(message: Message, state: FSMContext) -> None:
     await state.clear()
     settings = get_bot_settings()
@@ -435,7 +434,7 @@ async def cmd_cancel(message: Message, state: FSMContext) -> None:
 
 
 @router.message(Command("smart"))
-@router.message(F.text == "⚡ Tezkor Mashq (Smart Quiz)")
+@router.message(texts.MenuButton("btn_smart"))
 async def msg_sprint_hub(message: Message, state: FSMContext) -> None:
     await state.clear()
     user, _ = await _ensure_user(message)
@@ -475,7 +474,7 @@ async def cmd_daily(message: Message, state: FSMContext) -> None:
 
 
 @router.message(Command("modules"))
-@router.message(F.text == "🎓 Akademiya (CEFR & IELTS)")
+@router.message(texts.MenuButton("btn_academy"))
 async def cmd_academy(message: Message, state: FSMContext) -> None:
     await state.clear()
     settings = get_bot_settings()
@@ -490,7 +489,7 @@ async def cmd_academy(message: Message, state: FSMContext) -> None:
 
 
 @router.message(Command("errors"))
-@router.message(F.text == "🧠 Xato Laboratoriyasi")
+@router.message(texts.MenuButton("btn_errors"))
 async def cmd_errors(message: Message, state: FSMContext) -> None:
     await state.clear()
     user, _ = await _ensure_user(message)
@@ -550,7 +549,7 @@ def _format_srs_card(item: dict[str, Any], revealed: bool) -> str:
 
 
 @router.message(Command("vocab"))
-@router.message(F.text == "🎙 Talaffuz & SRS Lug'at")
+@router.message(texts.MenuButton("btn_vocab"))
 async def cmd_vocab(message: Message, state: FSMContext) -> None:
     await state.clear()
     user, _ = await _ensure_user(message)
@@ -723,7 +722,7 @@ def _format_english_card(card: dict[str, Any]) -> str:
 
 @router.message(Command("status"))
 @router.message(Command("stats"))
-@router.message(F.text == "📈 Profil & Radar")
+@router.message(texts.MenuButton("btn_profile"))
 async def cmd_profile_radar(message: Message, state: FSMContext) -> None:
     await state.clear()
     user, _ = await _ensure_user(message)
@@ -813,23 +812,7 @@ async def cmd_motivation(message: Message, state: FSMContext) -> None:
 async def cmd_help(message: Message, state: FSMContext) -> None:
     await state.clear()
     await _ensure_user(message)
-    await message.answer(
-        f"📖 <b>{BRAND_DISPLAY_NAME.upper()} — BUYRUQLAR</b>\n\n"
-        "/start — Studiya bosh menyusi\n"
-        "/smart — Smart Adaptive mashq\n"
-        "/test20 — CEFR Diagnostika (20 savol)\n"
-        "/daily — Kunlik 10 savol Sprint\n"
-        "/modules — Akademiya (6 xalqaro yo‘nalish)\n"
-        "/errors — Xato Laboratoriyasi\n"
-        "/vocab — SRS Lug‘at kartalari\n"
-        "/word <code>so‘z</code> — Jonli MP3 talaffuz + IPA\n"
-        "/idioms — Native Idiomlar, Phrasals &amp; Nuances\n"
-        "/pdf — PDF Kutubxona\n"
-        "/myquiz — Word/Excel/PDF/AI quiz yaratish\n"
-        "/ai <code>savol</code> — AI Ustozdan so‘rash\n"
-        "/status — Profil &amp; CEFR Radari",
-        parse_mode="HTML",
-    )
+    await message.answer(texts.html_text("help", brand=BRAND_DISPLAY_NAME.upper()), parse_mode="HTML")
 
 
 # --- Admin Commands ---
@@ -1483,7 +1466,7 @@ BOT_COMMANDS = [
     BotCommand(command="idioms", description="Idiomlar, Phrasals & Nuances"),
     BotCommand(command="pdf", description="PDF Kutubxona"),
     BotCommand(command="myquiz", description="Word/PDF/AI quiz yaratish"),
-    BotCommand(command="ai", description="AI Ustozga savol berish"),
+    BotCommand(command="ai", description="AI Ustoz — savol-javob"),
     BotCommand(command="status", description="Profil & CEFR Radari"),
     BotCommand(command="help", description="Yordam"),
 ]
@@ -1522,12 +1505,6 @@ def create_bot_and_dispatcher(settings: BotSettings | None = None) -> tuple[Bot,
 
 
 
-NUDGE_MESSAGES = [
-    "🍽 <b>Miyaga ham tushlik kerak, {name}!</b> Bitta qisqa test — va bugungi rejangiz bajarildi.",
-    "🌟 <b>{name}</b>, 20 daqiqa tanaffus yetarli! Bugun yana 5 ta savol yechib, ingliz tilini mustahkamlab qo‘ymaymizmi?",
-    "🔥 <b>{name}</b>, sizning <b>{xp} XP</b> natijangiz kutmoqda! Hozir 1 ta qisqa mashq bajarib, darajangizni oshiring.",
-    "🚀 <b>{name}</b>, har kuni oz-ozdan mashq qilish katta natija beradi! Qoidani ko‘rib, 5 ta test yechib ko‘ring.",
-]
 
 
 async def inactivity_nudge_worker(bot: Bot) -> None:
@@ -1545,8 +1522,9 @@ async def inactivity_nudge_worker(bot: Bot) -> None:
                 continue
             users = db.list_inactive_users_for_nudge(idle_minutes=180, cooldown_hours=3)
             for u in users:
-                msg = random.choice(NUDGE_MESSAGES).format(
-                    name=html.escape(u.get("first_name") or "Do'stim"),
+                msg = texts.render(
+                    random.choice(texts.variants("nudges")),
+                    name=u.get("first_name") or "Do'stim",
                     xp=int(u.get("xp") or 0),
                 )
                 with suppress(Exception):
@@ -1585,17 +1563,65 @@ async def cmd_vip(message: Message) -> None:
 
 
 
-@router.message(Command("ai"))
-async def cmd_ai(message: Message) -> None:
-    from .ai_service import ask_english_ai
+async def _answer_with_ai(message: Message, state: FSMContext, question: str) -> None:
+    from .ai_service import ask_english_tutor
 
-    parts = (message.text or "").split(maxsplit=1)
-    q = parts[1].strip() if len(parts) > 1 else ""
-    wait_msg = await message.answer("🤖 O‘ylayapman...")
-    ans = await ask_english_ai(q)
+    user_id = message.from_user.id if message.from_user else message.chat.id
+    allowed, left = db.take_ai_question(user_id)
+    if not allowed:
+        await message.answer(
+            f"⏳ Bugungi {db.ai_daily_limit()} ta AI savol limiti tugadi. Ertaga yana so‘rashingiz mumkin.\n"
+            "Hozircha mashqlar va lug‘at bo‘limlaridan foydalaning 👇",
+            reply_markup=keyboards.ai_tutor_keyboard(),
+        )
+        return
+
     with suppress(Exception):
-        await wait_msg.edit_text(ans, parse_mode="HTML")
+        await message.bot.send_chat_action(message.chat.id, "typing")
+    data = await state.get_data()
+    history: list[dict[str, str]] = list(data.get("ai_history") or [])
+    reply = await ask_english_tutor(question, history)
+    if not reply.ok:
+        db.refund_ai_question(user_id)
+    else:
+        history += [{"role": "user", "text": question[:800]}, {"role": "model", "text": reply.raw[:2000]}]
+        await state.update_data(ai_history=history[-6:])
 
+    footer = ""
+    if reply.ok and 0 <= left <= 5:
+        footer = f"\n\n<i>Bugun yana {left} ta savol berishingiz mumkin.</i>"
+    try:
+        await message.answer(reply.html + footer, parse_mode="HTML", reply_markup=keyboards.ai_tutor_keyboard())
+    except TelegramBadRequest:
+        # malformed markup from the model: send it as plain text instead of failing silently
+        await message.answer(reply.raw or "🤖 Javobni ko‘rsatib bo‘lmadi.", reply_markup=keyboards.ai_tutor_keyboard())
+
+
+@router.message(Command("ai"))
+@router.message(texts.MenuButton("btn_ai"))
+async def cmd_ai(message: Message, state: FSMContext) -> None:
+    """Enter AI tutor mode; "/ai question" also answers right away."""
+    await state.clear()
+    await state.set_state(AiTutorState.chatting)
+    parts = (message.text or "").split(maxsplit=1)
+    question = parts[1].strip() if parts[0].startswith("/") and len(parts) > 1 else ""
+    if question:
+        await _answer_with_ai(message, state, question)
+        return
+    await message.answer(texts.html_text("ai_intro"), parse_mode="HTML", reply_markup=keyboards.ai_tutor_keyboard())
+
+
+@router.callback_query(F.data == "ai:stop")
+async def cb_ai_stop(cb: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await _safe_answer(cb, "AI suhbati tugadi")
+    if cb.message:
+        await cb.message.answer("✅ AI suhbati tugadi. Menyudan bo‘lim tanlang 👇")
+
+
+@router.message(AiTutorState.chatting, F.text)
+async def msg_ai_tutor(message: Message, state: FSMContext) -> None:
+    await _answer_with_ai(message, state, message.text or "")
 
 
 @router.message(F.document)
@@ -1613,10 +1639,7 @@ async def msg_unhandled_text(message: Message, state: FSMContext) -> None:
     settings = get_bot_settings()
     miniapp_url = f"{settings.public_web_url}/miniapp" if settings.is_https_web else None
     await message.answer(
-        "🤔 Bu xabarni tushunmadim.\n\n"
-        "Pastdagi menyudan bo‘lim tanlang 👇\n"
-        "So‘z talaffuzi uchun: <code>/word so‘z</code>\n"
-        "Savol berish uchun: <code>/ai savolingiz</code>",
+        texts.html_text("unknown"),
         reply_markup=keyboards.main_reply_keyboard(miniapp_url=miniapp_url),
         parse_mode="HTML",
     )

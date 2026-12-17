@@ -274,6 +274,11 @@ if FRONTEND_DIST_DIR.exists() and (FRONTEND_DIST_DIR / "index.html").exists():
             raise HTTPException(status_code=404, detail="API endpoint not found")
         candidate: Path = (FRONTEND_DIST_DIR / full_path).resolve()
         dist_root = FRONTEND_DIST_DIR.resolve()
+        # index.html and sw.js must be re-checked on every load: otherwise browsers
+        # (and the Telegram Mini App webview) keep showing the old app after a deploy.
+        # Hashed files under /assets can be cached freely.
+        no_cache = {"Cache-Control": "no-cache, must-revalidate"}
         if full_path and candidate.is_file() and dist_root in candidate.parents:
-            return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
+            headers = no_cache if candidate.suffix in {".html", ".js", ".webmanifest"} else None
+            return FileResponse(str(candidate), headers=headers)
+        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"), headers=no_cache)

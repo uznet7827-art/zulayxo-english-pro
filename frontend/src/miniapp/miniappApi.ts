@@ -142,6 +142,7 @@ declare global {
         initData?: string;
         ready?: () => void;
         openLink?: (url: string) => void;
+        showConfirm?: (message: string, callback: (ok: boolean) => void) => void;
         openTelegramLink?: (url: string) => void;
         expand?: () => void;
         colorScheme?: "light" | "dark";
@@ -180,6 +181,21 @@ export function openExternal(url: string): void {
     // fall through to the browser
   }
   window.open(absolute, "_blank", "noopener,noreferrer");
+}
+
+/** Yes/no question that also works inside Telegram (window.confirm may be blocked there). */
+export function confirmAction(message: string): Promise<boolean> {
+  const wa = window.Telegram?.WebApp;
+  if (wa?.showConfirm && getTelegramInitData()) {
+    return new Promise((resolve) => {
+      try {
+        wa.showConfirm?.(message, (ok) => resolve(Boolean(ok)));
+      } catch {
+        resolve(window.confirm(message));
+      }
+    });
+  }
+  return Promise.resolve(window.confirm(message));
 }
 
 export function triggerHaptic(type: "light" | "medium" | "success" | "error") {

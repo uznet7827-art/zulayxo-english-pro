@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,13 @@ def init_bot_tables() -> None:
     with db_session() as conn:
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS tg_ai_usage (
+                tg_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tg_id, day)
+            );
+
             CREATE TABLE IF NOT EXISTS bot_meta (
                 key TEXT PRIMARY KEY,
                 val TEXT NOT NULL
@@ -202,6 +210,46 @@ def is_admin(tg_id: int) -> bool:
 
 def has_full_access(_user: dict[str, Any] | None = None) -> bool:
     return True
+
+
+def ai_daily_limit() -> int:
+    raw = os.environ.get("AI_DAILY_LIMIT", "30").strip()
+    return max(0, int(raw)) if raw.isdigit() else 30
+
+
+def take_ai_question(tg_id: int) -> tuple[bool, int]:
+    """Count one AI question for today. Returns (allowed, questions_left_today).
+
+    Admins are not limited. The limit keeps the free Gemini quota (and any bill)
+    under control; set AI_DAILY_LIMIT to change it.
+    """
+    if is_admin(tg_id):
+        return True, 999
+    limit = ai_daily_limit()
+    day = _today_tashkent()
+    with db_session() as conn:
+        row = conn.execute("SELECT used FROM tg_ai_usage WHERE tg_id = ? AND day = ?", (tg_id, day)).fetchone()
+        used = int(row["used"]) if row else 0
+        if used >= limit:
+            return False, 0
+        conn.execute(
+            """
+            INSERT INTO tg_ai_usage (tg_id, day, used) VALUES (?, ?, 1)
+            ON CONFLICT(tg_id, day) DO UPDATE SET used = used + 1
+            """,
+            (tg_id, day),
+        )
+        conn.execute("DELETE FROM tg_ai_usage WHERE day < date(?, '-7 days')", (day,))
+        return True, limit - used - 1
+
+
+def refund_ai_question(tg_id: int) -> None:
+    """Give the question back when the AI failed to answer."""
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE tg_ai_usage SET used = MAX(0, used - 1) WHERE tg_id = ? AND day = ?",
+            (tg_id, _today_tashkent()),
+        )
 
 
 def _today_tashkent() -> str:

@@ -1,10 +1,93 @@
 from __future__ import annotations
 
+import html
+import logging
 import os
 import re
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
+
+logger = logging.getLogger("linguapeak.ai")
+
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+# gemini-2.0-flash was shut down on 1 June 2026, so every AI call failed and the
+# bot fell back to a canned text. The model is now configurable (GEMINI_MODEL),
+# with current fallbacks tried in order.
+DEFAULT_MODELS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite")
+
+
+def gemini_key() -> str:
+    return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def _models() -> list[str]:
+    preferred = os.environ.get("GEMINI_MODEL", "").strip()
+    models = [preferred] if preferred else []
+    models += [m for m in DEFAULT_MODELS if m not in models]
+    return models
+
+
+class AiError(Exception):
+    """The AI could not answer (no key, quota, network, blocked reply)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+async def gemini_generate(
+    contents: list[dict[str, Any]],
+    system: str | None = None,
+    max_tokens: int = 2048,
+    temperature: float = 0.4,
+    timeout: float = 25.0,
+) -> str:
+    """Call Gemini and return the reply text, trying the fallback models in turn."""
+    key = gemini_key()
+    if not key:
+        raise AiError("no_key")
+    body: dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": {"maxOutputTokens": max_tokens, "temperature": temperature},
+    }
+    if system:
+        body["system_instruction"] = {"parts": [{"text": system}]}
+
+    last_reason = "unknown"
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for model in _models():
+            try:
+                res = await client.post(
+                    GEMINI_URL.format(model=model),
+                    headers={"x-goog-api-key": key},
+                    json=body,
+                )
+            except httpx.HTTPError as exc:
+                last_reason = f"network:{type(exc).__name__}"
+                logger.warning("Gemini %s request failed: %s", model, exc)
+                continue
+            if res.status_code == 404:
+                last_reason = f"model_not_found:{model}"
+                logger.warning("Gemini model %s not available", model)
+                continue
+            if res.status_code == 429:
+                raise AiError("quota")
+            if res.status_code in (400, 401, 403) and "API key" in res.text:
+                raise AiError("bad_key")
+            if res.status_code != 200:
+                last_reason = f"http_{res.status_code}"
+                logger.warning("Gemini %s HTTP %s: %s", model, res.status_code, res.text[:300])
+                continue
+            data = res.json()
+            candidates = data.get("candidates") or []
+            parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+            if not text:
+                raise AiError("empty")
+            return text
+    raise AiError(last_reason)
 
 
 async def generate_quiz_from_plain_text_ai(
@@ -19,28 +102,21 @@ async def generate_quiz_from_plain_text_ai(
     if len(clean) < 30:
         return []
 
-    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if gemini_key:
+    if gemini_key():
         try:
             prompt = (
                 f"Create {count} multiple-choice English grammar/vocabulary questions from this text. "
                 "Format each strictly as:\n1. Question?\nA) opt1\nB) *opt2\nC) opt3\nD) opt4\nIzoh: short Uzbek explanation\n\n"
                 f"Text:\n{clean[:3500]}"
             )
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                res = await client.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
-                    json={"contents": [{"parts": [{"text": prompt}]}]},
-                )
-                if res.status_code == 200:
-                    raw = res.json()["candidates"][0]["content"]["parts"][0]["text"]
-                    from .quiz_parser import parse_quiz_from_text
+            raw = await gemini_generate([{"role": "user", "parts": [{"text": prompt}]}], max_tokens=1500)
+            from .quiz_parser import parse_quiz_from_text
 
-                    parsed = parse_quiz_from_text(raw)
-                    if parsed:
-                        return parsed[:count]
+            parsed = parse_quiz_from_text(raw)
+            if parsed:
+                return parsed[:count]
         except Exception:
-            pass
+            logger.warning("AI quiz generation failed, using local fallback", exc_info=True)
 
     # Fast local fallback: build smart fill-in-the-blank questions from key sentences
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean) if 35 <= len(s.strip()) <= 200]
@@ -68,41 +144,78 @@ async def generate_quiz_from_plain_text_ai(
     return questions
 
 
-async def ask_english_ai(question: str) -> str:
-    """Answer an English grammar/vocabulary question in Uzbek."""
-    q = question.strip()
+TUTOR_SYSTEM_PROMPT = """Sen "Zulayho Teaches English" botidagi AI Ustozsan. O'quvchilaring ingliz tilini
+endi boshlayotgan o'zbek tilida so'zlashuvchilar (A1–A2 daraja).
+
+Qoidalar:
+- Doim o'zbek tilida (lotin yozuvida) javob ber. Inglizcha misollarni ingliz tilida yoz va yonida o'zbekcha tarjimasini ber.
+- Juda oddiy, qisqa yoz: odatda 3–8 qator. Murakkab grammatik atamalarni ishlatsang, darhol oddiy so'z bilan tushuntir.
+- Har bir qoidaga 2–3 ta oddiy misol keltir. Kerak bo'lsa so'zning talaffuzini o'zbek harflari bilan yoz (masalan: apple — "epl").
+- O'quvchi inglizcha jumla yozsa va unda xato bo'lsa, xatoni muloyimlik bilan ko'rsat va to'g'ri variantini ber.
+- O'quvchi inglizcha gaplashmoqchi bo'lsa, oddiy inglizchada qisqa javob ber, so'ng o'zbekcha tarjima qil.
+- Faqat ingliz tilini o'rganish mavzusida yordam ber. Boshqa mavzudagi savolga bir jumlada muloyim rad et va ingliz tili bo'yicha savol berishni taklif qil.
+- Rag'batlantiruvchi bo'l, lekin maqtovni oshirib yuborma. Bilmasang yoki ishonching komil bo'lmasa, to'g'ridan-to'g'ri ayt.
+- Formatlash: oddiy matn. Faqat muhim so'zlarni **ikki yulduzcha** bilan qalin qilishing mumkin. Jadval, # sarlavha, kod bloklari ishlatma.
+- Javob 1500 belgidan oshmasin."""
+
+MAX_QUESTION_CHARS = 800
+HISTORY_TURNS = 6  # last 3 questions and answers
+
+
+@dataclass
+class TutorReply:
+    ok: bool
+    html: str
+    raw: str = ""
+
+
+def to_telegram_html(text: str) -> str:
+    """Model text -> safe Telegram HTML (only **bold** and bullets survive)."""
+    clean = text.replace("\r", "").strip()
+    clean = re.sub(r"```.*?```", lambda m: m.group(0).strip("`"), clean, flags=re.S)
+    lines = []
+    for line in clean.split("\n"):
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            line = "**" + stripped.lstrip("#").strip() + "**"
+        elif stripped.startswith(("* ", "- ")):
+            line = "• " + stripped[2:]
+        lines.append(line)
+    escaped = html.escape("\n".join(lines), quote=False)
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped, flags=re.S)
+    escaped = re.sub(r"(?<!\*)\*(?!\s)([^*\n]+?)\*(?!\*)", r"<i>\1</i>", escaped)
+    escaped = escaped.replace("**", "")
+    if len(escaped) > 3800:
+        escaped = escaped[:3800].rsplit("\n", 1)[0] + "\n…"
+    return escaped
+
+
+AI_ERROR_TEXT = {
+    "no_key": "🤖 AI Ustoz hali sozlanmagan. Administrator GEMINI_API_KEY ni qo‘shishi kerak.",
+    "quota": "🤖 AI Ustoz hozir juda band. Bir daqiqadan keyin qayta urinib ko‘ring.",
+    "bad_key": "🤖 AI kaliti noto‘g‘ri. Administrator GEMINI_API_KEY ni tekshirishi kerak.",
+    "empty": "🤖 Bu savolga javob bera olmadim. Savolni boshqacharoq yozib ko‘ring.",
+}
+
+
+async def ask_english_tutor(question: str, history: list[dict[str, str]] | None = None) -> TutorReply:
+    """Answer a beginner's English-learning question in simple Uzbek, keeping a short memory."""
+    q = (question or "").strip()[:MAX_QUESTION_CHARS]
     if not q:
-        return "Savolingizni yozing, masalan: /ai Present Perfect va Past Simple farqi nima?"
+        return TutorReply(False, "Savolingizni yozing. Masalan: <i>«a» va «an» farqi nima?</i>")
+    contents: list[dict[str, Any]] = []
+    for turn in (history or [])[-HISTORY_TURNS:]:
+        role = "model" if turn.get("role") == "model" else "user"
+        contents.append({"role": role, "parts": [{"text": turn.get("text", "")[:2000]}]})
+    contents.append({"role": "user", "parts": [{"text": q}]})
+    try:
+        raw = await gemini_generate(contents, system=TUTOR_SYSTEM_PROMPT)
+    except AiError as exc:
+        logger.warning("AI tutor failed: %s", exc.reason)
+        return TutorReply(False, AI_ERROR_TEXT.get(exc.reason, "🤖 AI Ustoz hozir javob bera olmadi. Birozdan keyin qayta urinib ko‘ring."))
+    return TutorReply(True, to_telegram_html(raw), raw)
 
-    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if gemini_key:
-        try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                res = await client.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
-                    json={
-                        "contents": [
-                            {
-                                "parts": [
-                                    {
-                                        "text": (
-                                            "Sen Zulayho Teaches English platformasining AI ustozisan. "
-                                            "Savolga o'zbek tilida qisqa, aniq va misollar bilan javob ber:\n" + q
-                                        )
-                                    }
-                                ]
-                            }
-                        ]
-                    },
-                )
-                if res.status_code == 200:
-                    return res.json()["candidates"][0]["content"]["parts"][0]["text"][:3500]
-        except Exception:
-            pass
 
-    return (
-        "🤖 <b>Zulayho AI Yordamchi</b>\n\n"
-        f"Savolingiz: <i>{q}</i>\n\n"
-        "• Grammatika qoidalari va misollar uchun Mini App’dagi <b>Mavzu Qoidasi</b> bo‘limini oching.\n"
-        "• So‘z tarjimasi va talaffuzi uchun <code>/word soz</code> buyrug‘idan foydalaning."
-    )
+async def ask_english_ai(question: str) -> str:
+    """One-off answer (kept for /ai with text and older callers)."""
+    return (await ask_english_tutor(question)).html

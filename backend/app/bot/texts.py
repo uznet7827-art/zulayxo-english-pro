@@ -1,0 +1,252 @@
+"""Bot texts and button labels the admin can change from the Admin Studio.
+
+Every text has a built-in default. An admin override is stored in the
+bot_meta table under "txt:<key>" and used right away (no redeploy).
+
+Admin texts are plain text: **double stars** make bold, and {placeholders}
+listed for each text are filled in by the bot. Everything else is escaped,
+so a stray "<" can never break a Telegram message.
+"""
+from __future__ import annotations
+
+import html
+import re
+import threading
+from dataclasses import dataclass, field
+
+from aiogram.filters import BaseFilter
+from aiogram.types import Message
+
+from ..database import db_session
+
+PREFIX = "txt:"
+
+
+@dataclass(frozen=True)
+class TextDef:
+    key: str
+    group: str  # "messages" | "menu" | "start_buttons"
+    label: str
+    default: str
+    placeholders: tuple[str, ...] = field(default_factory=tuple)
+    max_len: int = 2000
+    is_button: bool = False
+
+
+_DEFS: list[TextDef] = [
+    # --- Messages ---
+    TextDef(
+        "welcome", "messages", "Salomlashish (/start)",
+        "✨ **{brand} — {name}**\n\n"
+        "🔥 Streak: **{streak} kun**  ·  ⚡ XP: **{xp}**  ·  **{badge}**\n\n"
+        "Ingliz tili (**A1 dan C1 gacha & IELTS**) bo‘yicha shaxsiy mashg‘ulot studiyangiz:\n\n"
+        "▸ **💬 Native Idioms & Phrasal Verbs** — British Council va jonli C1 iboralari\n"
+        "▸ **📝 Error Spotting & Transformations** — imtihon tuzoqlari va Cambridge C1 mashqlar\n"
+        "▸ **⚖️ Confusable Words & Academic Style** — Affect/Effect, Lay/Lie, Hedging\n"
+        "▸ **🎙 Neyral MP3 Talaffuz & SRS** — britancha ovozli lug‘at va bilim radari\n\n"
+        "Pastdagi studiya menyusidan boshlang 👇",
+        ("name", "brand", "streak", "xp", "badge"), 3500,
+    ),
+    TextDef("menu_ready", "messages", "/start dagi birinchi qisqa xabar", "Studiya menyusi faol 👇", (), 200),
+    TextDef(
+        "help", "messages", "Yordam (/help)",
+        "📖 **{brand} — BUYRUQLAR**\n\n"
+        "/start — Studiya bosh menyusi\n"
+        "/smart — Smart Adaptive mashq\n"
+        "/test20 — CEFR Diagnostika (20 savol)\n"
+        "/daily — Kunlik 10 savol Sprint\n"
+        "/modules — Akademiya (6 xalqaro yo‘nalish)\n"
+        "/errors — Xato Laboratoriyasi\n"
+        "/vocab — SRS Lug‘at kartalari\n"
+        "/word so‘z — Jonli MP3 talaffuz + IPA\n"
+        "/idioms — Native Idiomlar, Phrasals & Nuances\n"
+        "/pdf — PDF Kutubxona\n"
+        "/myquiz — Word/Excel/PDF/AI quiz yaratish\n"
+        "/ai savol — AI Ustozdan so‘rash\n"
+        "/status — Profil & CEFR Radari",
+        ("brand",), 3500,
+    ),
+    TextDef(
+        "ai_intro", "messages", "AI Ustoz — kirish xabari",
+        "🤖 **AI Ustoz** — ingliz tilini endi boshlayotganlar uchun yordamchi.\n\n"
+        "Savolingizni oddiy yozing, masalan:\n"
+        "• «a» va «an» qachon ishlatiladi?\n"
+        "• «I am go to school» to‘g‘rimi?\n"
+        "• «Kitob» inglizcha nima bo‘ladi?\n\n"
+        "Ustoz oxirgi savollaringizni eslab qoladi. Tugatish uchun pastdagi tugmani bosing.",
+        (), 2000,
+    ),
+    TextDef(
+        "unknown", "messages", "Tushunilmagan xabarga javob",
+        "🤔 Bu xabarni tushunmadim.\n\n"
+        "Pastdagi menyudan bo‘lim tanlang 👇\n"
+        "So‘z talaffuzi uchun: /word so‘z\n"
+        "Savol berish uchun: /ai savolingiz",
+        (), 1000,
+    ),
+    TextDef(
+        "nudges", "messages", "Eslatma xabarlari (har biri --- bilan ajratiladi)",
+        "🍽 **Miyaga ham tushlik kerak, {name}!** Bitta qisqa test — va bugungi rejangiz bajarildi.\n---\n"
+        "🌟 **{name}**, bugun yana 5 ta savol yechib, ingliz tilini mustahkamlab qo‘ymaymizmi?\n---\n"
+        "🔥 **{name}**, sizning **{xp} XP** natijangiz kutmoqda! Hozir 1 ta qisqa mashq bajarib, darajangizni oshiring.\n---\n"
+        "🚀 **{name}**, har kuni oz-ozdan mashq qilish katta natija beradi! Qoidani ko‘rib, 5 ta test yechib ko‘ring.",
+        ("name", "xp"), 3000,
+    ),
+    # --- Bottom menu (reply keyboard) ---
+    TextDef("btn_miniapp", "menu", "Mini App tugmasi", "🚀 Zulayho App (Mini App)", (), 40, True),
+    TextDef("btn_smart", "menu", "Tezkor mashq tugmasi", "⚡ Tezkor Mashq (Smart Quiz)", (), 40, True),
+    TextDef("btn_ai", "menu", "AI Ustoz tugmasi", "🤖 AI Ustoz", (), 40, True),
+    TextDef("btn_academy", "menu", "Akademiya tugmasi", "🎓 Akademiya (CEFR & IELTS)", (), 40, True),
+    TextDef("btn_errors", "menu", "Xato Laboratoriyasi tugmasi", "🧠 Xato Laboratoriyasi", (), 40, True),
+    TextDef("btn_vocab", "menu", "Lug‘at tugmasi", "🎙 Talaffuz & SRS Lug'at", (), 40, True),
+    TextDef("btn_profile", "menu", "Profil tugmasi", "📈 Profil & Radar", (), 40, True),
+    TextDef("menu_placeholder", "menu", "Yozish maydonidagi kulrang matn", "Zulayho Teaches English · bo'lim tanlang...", (), 64, True),
+    # --- Buttons under the /start message ---
+    TextDef("wbtn_miniapp", "start_buttons", "Mini App", "🚀 Zulayho Mini App (Interaktiv Studiya)", (), 60, True),
+    TextDef("wbtn_daily", "start_buttons", "Kunlik test", "🎯 Kunlik 10 savol Sprint", (), 60, True),
+    TextDef("wbtn_smart", "start_buttons", "Smart mashq", "⚡ Smart Adaptive Mashq (Kartochka)", (), 60, True),
+    TextDef("wbtn_diag", "start_buttons", "Diagnostika", "🧪 CEFR Diagnostika (20 savol)", (), 60, True),
+    TextDef("wbtn_academy", "start_buttons", "Akademiya", "🎓 Akademiya (6 bo'lim)", (), 60, True),
+    TextDef("wbtn_vocab", "start_buttons", "Lug‘at", "🎙 Talaffuz & SRS Lug'at", (), 60, True),
+    TextDef("wbtn_idioms", "start_buttons", "Idiomlar", "💬 Idiomlar & Phrasals", (), 60, True),
+]
+
+DEFS: dict[str, TextDef] = {d.key: d for d in _DEFS}
+MENU_BUTTON_KEYS = ("btn_miniapp", "btn_smart", "btn_ai", "btn_academy", "btn_errors", "btn_vocab", "btn_profile")
+
+_cache: dict[str, str] | None = None
+_lock = threading.Lock()
+
+
+def _load() -> dict[str, str]:
+    global _cache
+    with _lock:
+        if _cache is None:
+            try:
+                with db_session() as conn:
+                    rows = conn.execute(
+                        "SELECT key, val FROM bot_meta WHERE key LIKE ?", (PREFIX + "%",)
+                    ).fetchall()
+                _cache = {r["key"][len(PREFIX):]: r["val"] for r in rows}
+            except Exception:
+                return {}
+        return _cache
+
+
+def invalidate() -> None:
+    global _cache
+    with _lock:
+        _cache = None
+
+
+def get(key: str) -> str:
+    """Current raw text (admin override or default)."""
+    d = DEFS[key]
+    val = _load().get(key)
+    return val if val else d.default
+
+
+def is_overridden(key: str) -> bool:
+    return bool(_load().get(key))
+
+
+class TextError(ValueError):
+    pass
+
+
+def validate(key: str, value: str) -> str:
+    if key not in DEFS:
+        raise TextError("Bunday matn yo‘q.")
+    d = DEFS[key]
+    val = value.replace("\r\n", "\n").strip()
+    if not val:
+        raise TextError("Matn bo‘sh bo‘lishi mumkin emas.")
+    if len(val) > d.max_len:
+        raise TextError(f"Juda uzun: ko‘pi bilan {d.max_len} belgi.")
+    if d.is_button:
+        if "\n" in val:
+            raise TextError("Tugma nomi bir qatorda bo‘lishi kerak.")
+        if val.startswith("/"):
+            raise TextError("Tugma nomi / bilan boshlanmasin.")
+    if key in MENU_BUTTON_KEYS:
+        others = {get(k) for k in MENU_BUTTON_KEYS if k != key}
+        if val in others:
+            raise TextError("Bu nom boshqa menyu tugmasida bor. Har bir tugma nomi har xil bo‘lsin.")
+    unknown = set(re.findall(r"\{(\w+)\}", val)) - set(d.placeholders)
+    if unknown:
+        allowed = ", ".join("{" + p + "}" for p in d.placeholders) or "yo‘q"
+        raise TextError(f"Noma’lum o‘zgaruvchi: {', '.join('{' + u + '}' for u in sorted(unknown))}. Ruxsat etilgan: {allowed}.")
+    return val
+
+
+def set_text(key: str, value: str) -> None:
+    val = validate(key, value)
+    with db_session() as conn:
+        if val == DEFS[key].default:
+            conn.execute("DELETE FROM bot_meta WHERE key = ?", (PREFIX + key,))
+        else:
+            conn.execute(
+                "INSERT INTO bot_meta (key, val) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET val = excluded.val",
+                (PREFIX + key, val),
+            )
+    invalidate()
+
+
+def reset_text(key: str) -> None:
+    if key not in DEFS:
+        raise TextError("Bunday matn yo‘q.")
+    with db_session() as conn:
+        conn.execute("DELETE FROM bot_meta WHERE key = ?", (PREFIX + key,))
+    invalidate()
+
+
+def render(raw: str, **values: object) -> str:
+    """Admin plain text -> safe Telegram HTML, with {placeholders} filled."""
+    out = html.escape(raw, quote=False)
+    out = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out, flags=re.S)
+    for name, value in values.items():
+        out = out.replace("{" + name + "}", html.escape(str(value), quote=False))
+    return out
+
+
+def html_text(key: str, **values: object) -> str:
+    return render(get(key), **values)
+
+
+def variants(key: str) -> list[str]:
+    """Texts that hold several messages separated by a '---' line."""
+    parts = [p.strip() for p in re.split(r"\n\s*---\s*\n", get(key))]
+    return [p for p in parts if p] or [DEFS[key].default]
+
+
+def label(key: str) -> str:
+    return get(key)
+
+
+class MenuButton(BaseFilter):
+    """Matches a bottom-menu button by its current label or its default label
+    (so keyboards already sent to users keep working after a rename)."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+
+    async def __call__(self, message: Message) -> bool:
+        text = message.text or ""
+        return bool(text) and text in (get(self.key), DEFS[self.key].default)
+
+
+def admin_listing() -> list[dict[str, object]]:
+    return [
+        {
+            "key": d.key,
+            "group": d.group,
+            "label": d.label,
+            "default": d.default,
+            "value": get(d.key),
+            "overridden": is_overridden(d.key),
+            "placeholders": list(d.placeholders),
+            "max_len": d.max_len,
+            "is_button": d.is_button,
+        }
+        for d in _DEFS
+    ]

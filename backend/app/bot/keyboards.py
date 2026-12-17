@@ -11,10 +11,13 @@ from aiogram.types import (
     WebAppInfo,
 )
 
+from . import texts
 from .config import BotSettings
 
 
-MINIAPP_REPLY_TEXT = "🚀 Zulayho App (Mini App)"
+# Default labels; the live labels come from texts (editable in the Admin Studio).
+MINIAPP_REPLY_TEXT = texts.DEFS["btn_miniapp"].default
+AI_TUTOR_TEXT = texts.DEFS["btn_ai"].default
 
 
 def miniapp_open_keyboard(miniapp_url: str) -> InlineKeyboardMarkup:
@@ -23,25 +26,31 @@ def miniapp_open_keyboard(miniapp_url: str) -> InlineKeyboardMarkup:
     )
 
 
+def ai_tutor_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="❌ AI suhbatini tugatish", callback_data="ai:stop")]]
+    )
+
+
 def main_reply_keyboard(miniapp_url: str | None = None) -> ReplyKeyboardMarkup:
-    """Clean Zulayxo English Pro studio navigation with optional Telegram Mini App button."""
+    """Bottom menu. Labels are editable in the Admin Studio (texts.btn_*)."""
     rows: list[list[KeyboardButton]] = []
     if miniapp_url and miniapp_url.lower().startswith("https://"):
         # A reply-keyboard web_app button opens the Mini App WITHOUT the user's
         # Telegram identity (initData is empty), so the app showed "Mehmon
         # O'quvchi". This is a plain text button; the bot answers it with an
         # inline web_app button, which does pass the user's identity.
-        rows.append([KeyboardButton(text=MINIAPP_REPLY_TEXT)])
+        rows.append([KeyboardButton(text=texts.label("btn_miniapp"))])
     rows.extend([
-        [KeyboardButton(text="⚡ Tezkor Mashq (Smart Quiz)")],
-        [KeyboardButton(text="🎓 Akademiya (CEFR & IELTS)"), KeyboardButton(text="🧠 Xato Laboratoriyasi")],
-        [KeyboardButton(text="🎙 Talaffuz & SRS Lug'at"), KeyboardButton(text="📈 Profil & Radar")],
+        [KeyboardButton(text=texts.label("btn_smart")), KeyboardButton(text=texts.label("btn_ai"))],
+        [KeyboardButton(text=texts.label("btn_academy")), KeyboardButton(text=texts.label("btn_errors"))],
+        [KeyboardButton(text=texts.label("btn_vocab")), KeyboardButton(text=texts.label("btn_profile"))],
     ])
     return ReplyKeyboardMarkup(
         keyboard=rows,
         resize_keyboard=True,
         one_time_keyboard=False,
-        input_field_placeholder="Zulayho Teaches English · bo'lim tanlang...",
+        input_field_placeholder=texts.label("menu_placeholder"),
     )
 
 
@@ -50,20 +59,20 @@ def welcome_inline_keyboard(miniapp_url: str | None = None) -> InlineKeyboardMar
     if miniapp_url and miniapp_url.lower().startswith("https://"):
         rows.append([
             InlineKeyboardButton(
-                text="🚀 Zulayho Mini App (Interaktiv Studiya)",
+                text=texts.label("wbtn_miniapp"),
                 web_app=WebAppInfo(url=miniapp_url),
             )
         ])
     rows.extend([
-        [InlineKeyboardButton(text="🎯 Kunlik 10 savol Sprint", callback_data="card:daily10:0:0")],
-        [InlineKeyboardButton(text="⚡ Smart Adaptive Mashq (Kartochka)", callback_data="card:smart:0:0")],
+        [InlineKeyboardButton(text=texts.label("wbtn_daily"), callback_data="card:daily10:0:0")],
+        [InlineKeyboardButton(text=texts.label("wbtn_smart"), callback_data="card:smart:0:0")],
         [
-            InlineKeyboardButton(text="🧪 CEFR Diagnostika (20 savol)", callback_data="card:diag20:0:0"),
-            InlineKeyboardButton(text="🎓 Akademiya (6 bo'lim)", callback_data="menu:cats"),
+            InlineKeyboardButton(text=texts.label("wbtn_diag"), callback_data="card:diag20:0:0"),
+            InlineKeyboardButton(text=texts.label("wbtn_academy"), callback_data="menu:cats"),
         ],
         [
-            InlineKeyboardButton(text="🎙 Talaffuz & SRS Lug'at", callback_data="srs:v:0:0"),
-            InlineKeyboardButton(text="💬 Idiomlar & Phrasals", callback_data="idioms:list:all:0"),
+            InlineKeyboardButton(text=texts.label("wbtn_vocab"), callback_data="srs:v:0:0"),
+            InlineKeyboardButton(text=texts.label("wbtn_idioms"), callback_data="idioms:list:all:0"),
         ],
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)

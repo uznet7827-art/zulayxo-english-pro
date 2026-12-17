@@ -1,4 +1,4 @@
-const CACHE_NAME = "linguapeak-v1";
+const CACHE_NAME = "linguapeak-v2";
 const APP_SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -23,8 +23,11 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.pathname.startsWith("/api/")) return;
 
+  // Pages are always fetched fresh so a new deploy shows up at once;
+  // the cache is only a fallback when offline.
+  const fresh = request.mode === "navigate" ? fetch(request, { cache: "no-store" }) : fetch(request);
   event.respondWith(
-    fetch(request)
+    fresh
       .then((res) => {
         const clone = res.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => undefined);
