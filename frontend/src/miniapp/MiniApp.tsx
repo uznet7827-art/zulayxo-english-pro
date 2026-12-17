@@ -38,6 +38,7 @@ import {
   type QuizQuestionItem,
   type QuizSessionPayload,
   type SrsWordItem,
+  fetchPronunciation,
   miniappApi,
   openExternal,
   triggerHaptic,
@@ -217,16 +218,23 @@ export const MiniApp: React.FC = () => {
     }
     setSpeakingKey(key);
     try {
-      const audio = new Audio(`/api/miniapp/pronounce?text=${encodeURIComponent(clean)}`);
+      const blob = await fetchPronunciation(clean);
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
       audioRef.current = audio;
-      audio.onended = () => setSpeakingKey(null);
+      audio.onended = () => {
+        setSpeakingKey(null);
+        URL.revokeObjectURL(url);
+      };
       audio.onerror = () => {
         setSpeakingKey(null);
+        URL.revokeObjectURL(url);
         notify("Audio ijro etib bo'lmadi", "error");
       };
       await audio.play();
-    } catch {
+    } catch (err) {
       setSpeakingKey(null);
+      if (err instanceof Error && err.message) notify(err.message, "error");
     }
   };
 
@@ -405,11 +413,18 @@ export const MiniApp: React.FC = () => {
     Math.max(4, Math.round((((profile?.xp || 0) - tier.min) / Math.max(1, tier.max - tier.min)) * 100))
   );
   const currentSrs = srsWords[srsIndex];
+  const access = profile?.access;
+  const subscribeUrl = data?.actor.subscribe_url || "https://t.me/Active_Copywriter";
+  // The colour-shifting background is a perk of the trial and of the subscription.
+  const liveBackground = Boolean(access?.full_access);
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-[#F4F7FF] pb-28 text-slate-900 transition-colors duration-300 dark:bg-[#090B10] dark:text-slate-100">
-      {/* Bright vibrant ambient orbs */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
+      {/* Bright vibrant ambient orbs; with full access the whole backdrop slowly shifts colour */}
+      <div
+        className={`pointer-events-none fixed inset-0 overflow-hidden ${liveBackground ? "live-backdrop" : "opacity-40 grayscale"}`}
+        aria-hidden="true"
+      >
         <div className="animate-orb-a absolute -top-32 -left-24 h-[440px] w-[440px] rounded-full bg-sky-400/35 blur-[110px] dark:bg-sky-500/15" />
         <div className="animate-orb-b absolute top-16 -right-28 h-[460px] w-[460px] rounded-full bg-amber-300/40 blur-[120px] dark:bg-amber-500/12" />
         <div className="animate-orb-a absolute bottom-0 left-1/3 h-[360px] w-[360px] rounded-full bg-emerald-300/30 blur-[120px] dark:bg-indigo-500/12" />
@@ -513,17 +528,17 @@ export const MiniApp: React.FC = () => {
                   </div>
                   <div className="flex flex-wrap justify-center gap-2.5 pt-1">
                     <a
-                      href="https://t.me/Xoldarxojayev"
+                      href={subscribeUrl}
                       target="_blank"
                       rel="noreferrer"
                       onClick={(e) => {
                         e.preventDefault();
-                        openExternal("https://t.me/Xoldarxojayev");
+                        openExternal(subscribeUrl);
                       }}
                       className="btn-push inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-3 text-xs font-bold text-white shadow-md"
                     >
                       <Crown className="h-4 w-4" />
-                      Premium olish (@Xoldarxojayev)
+                      💎 Premium obuna olish
                     </a>
                     <button
                       type="button"
@@ -786,6 +801,39 @@ export const MiniApp: React.FC = () => {
           <>
             {tab === "home" && data && profile && (
               <div className="space-y-4">
+                {/* Subscription status */}
+                {data.actor.is_telegram && access && !access.premium && (
+                  <section
+                    className={`rounded-3xl p-4 text-white shadow-md ${
+                      access.trial_active
+                        ? "bg-gradient-to-r from-sky-600 via-indigo-600 to-fuchsia-600"
+                        : "bg-gradient-to-r from-slate-800 to-slate-700"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-extrabold">
+                          {access.trial_active
+                            ? `⏳ Bepul sinov: ${access.trial_days_left} kun qoldi`
+                            : "🔒 Bepul sinov tugadi"}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-white/80">
+                          {access.trial_active
+                            ? `${access.trial_ends_at} gacha AI Ustoz va Premium darslar ochiq.`
+                            : "AI Ustoz, Premium darslar va Top 50 reyting obuna bilan ochiladi."}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openExternal(subscribeUrl)}
+                        className="btn-push shrink-0 rounded-2xl bg-white px-4 py-2.5 text-xs font-extrabold text-emerald-700 shadow"
+                      >
+                        💎 Obuna olish
+                      </button>
+                    </div>
+                  </section>
+                )}
+
                 {/* Opened without Telegram identity: results go to a shared guest account */}
                 {!data.actor.is_telegram && (
                   <section className="rounded-2xl border border-amber-400/60 bg-amber-100/80 p-3 text-xs font-semibold text-amber-900 dark:bg-amber-500/15 dark:text-amber-200">
@@ -1600,9 +1648,18 @@ export const MiniApp: React.FC = () => {
                   <div className="mb-3 flex items-center gap-2">
                     <Trophy className="h-5 w-5 text-amber-500" />
                     <h2 className="text-base font-bold text-slate-950 dark:text-white">
-                      Top 10 Reyting
+                      Top {access?.leaderboard_limit ?? data.leaderboard.length} Reyting
                     </h2>
                   </div>
+                  {access && !access.premium && (
+                    <button
+                      type="button"
+                      onClick={() => openExternal(subscribeUrl)}
+                      className="mb-3 w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 px-3 py-2 text-xs font-bold text-white"
+                    >
+                      💎 Top 50 ni ko‘rish uchun obuna oling
+                    </button>
+                  )}
                   <div className="space-y-2">
                     {data.leaderboard.map((row) => (
                       <div

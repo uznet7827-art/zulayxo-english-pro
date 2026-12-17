@@ -36,9 +36,9 @@ def test_zulayxo_pro_original_curriculum_srs_errors_and_mp3(tmp_path, monkeypatc
         assert len(bot_db.list_english_cards("idiom")) == 10
         assert len(bot_db.search_english_cards("bullet")) >= 1
 
-        # Verify clean 5-pillar keyboard (+ AI Ustoz) without TKT or excluded items
+        # Verify clean 5-pillar keyboard (+ AI Ustoz, Obuna) without TKT or excluded items
         kb_texts = [btn.text for row in keyboards.main_reply_keyboard().keyboard for btn in row]
-        assert len(kb_texts) == 6
+        assert len(kb_texts) == 7
         assert keyboards.AI_TUTOR_TEXT in kb_texts
         joined = " | ".join(kb_texts).lower()
         for forbidden in ("tkt", "attestatsiya", "saytga kirish", "mini app", "obunam", "tariflar", "savol berish", "kanal"):

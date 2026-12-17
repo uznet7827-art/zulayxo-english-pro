@@ -95,3 +95,17 @@ def test_one_reminder_per_idle_stretch(monkeypatch) -> None:
             conn.execute("UPDATE tg_users SET last_active_at = datetime('now', '-8 hours') WHERE tg_id = 888004")
         ids = [u["tg_id"] for u in db.list_inactive_users_for_nudge(idle_minutes=180, cooldown_hours=3)]
         assert 888004 not in ids
+
+
+def test_same_prompt_uses_the_matching_options(monkeypatch) -> None:
+    with db.db_session() as conn:
+        unit = conn.execute("SELECT id FROM bot_units LIMIT 1").fetchone()[0]
+        for opts, idx in ((["red", "blue"], 0), (["cat", "dog"], 1)):
+            conn.execute(
+                "INSERT INTO bot_questions (unit_id, prompt, options_json, correct_index, explanation) VALUES (?, ?, ?, ?, '')",
+                (unit, "Twin prompt?", json.dumps(opts), idx),
+            )
+    assert db.resolve_answer_key(1, "Twin prompt?", ["cat", "dog"])["correct_index"] == 1
+    assert db.resolve_answer_key(1, "Twin prompt?", ["red", "blue"])["correct_index"] == 0
+    with db.db_session() as conn:
+        conn.execute("DELETE FROM bot_questions WHERE prompt = 'Twin prompt?'")

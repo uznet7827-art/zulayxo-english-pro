@@ -15,6 +15,14 @@ export interface MiniAppProfile {
   pending_errors: number;
   srs_mastered: number;
   is_premium?: boolean;
+  access?: {
+    premium: boolean;
+    trial_active: boolean;
+    trial_days_left: number;
+    trial_ends_at: string;
+    full_access: boolean;
+    leaderboard_limit: number;
+  };
   topic_radar: Array<{
     topic_label: string;
     total_cnt: number;
@@ -68,6 +76,7 @@ export interface BootstrapPayload {
   actor: {
     is_telegram: boolean;
     bot_username: string;
+    subscribe_url?: string;
     brand_title: string;
   };
   profile: MiniAppProfile;
@@ -196,6 +205,26 @@ export function confirmAction(message: string): Promise<boolean> {
     });
   }
   return Promise.resolve(window.confirm(message));
+}
+
+/** Pronunciation MP3 for a word. Sent with the user's Telegram data so the
+ * daily limit (60 for non-subscribers) is counted for the right person. */
+export async function fetchPronunciation(text: string): Promise<Blob> {
+  const headers = new Headers({ "ngrok-skip-browser-warning": "1" });
+  const initData = getTelegramInitData();
+  if (initData) headers.set("X-Telegram-Init-Data", initData);
+  const res = await fetch(`/api/miniapp/pronounce?text=${encodeURIComponent(text)}`, { headers });
+  if (!res.ok) {
+    let msg = `Audio yuklanmadi (${res.status})`;
+    try {
+      const err = await res.json();
+      if (err?.detail) msg = String(err.detail);
+    } catch {
+      // keep the status message
+    }
+    throw new Error(msg);
+  }
+  return res.blob();
 }
 
 export function triggerHaptic(type: "light" | "medium" | "success" | "error") {

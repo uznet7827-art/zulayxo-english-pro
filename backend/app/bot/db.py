@@ -23,6 +23,13 @@ def init_bot_tables() -> None:
     with db_session() as conn:
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS tg_tts_usage (
+                tg_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tg_id, day)
+            );
+
             CREATE TABLE IF NOT EXISTS tg_ai_usage (
                 tg_id INTEGER NOT NULL,
                 day TEXT NOT NULL,
@@ -212,6 +219,43 @@ def has_full_access(_user: dict[str, Any] | None = None) -> bool:
     return True
 
 
+def get_access(user_or_id: dict[str, Any] | int) -> dict[str, Any]:
+    """What this learner may use.
+
+    - premium: subscribed (vip_unlocked) or admin -> everything, AI without a
+      daily limit, Top-50 leaderboard.
+    - trial: the first TRIAL_DAYS days after joining -> AI (daily limit),
+      premium lessons and the animated Mini App background.
+    - after the trial without a subscription -> free lessons only, no AI,
+      Top-5 leaderboard.
+    """
+    if isinstance(user_or_id, int):
+        user = get_tg_user(user_or_id) or {"tg_id": user_or_id}
+    else:
+        user = user_or_id
+    tg_id = int(user.get("tg_id") or 0)
+    settings = get_bot_settings()
+    premium = bool(user.get("vip_unlocked")) or tg_id in settings.admin_chat_ids
+    joined_raw = str(user.get("joined_at") or "")
+    try:
+        joined = datetime.strptime(joined_raw[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        joined = datetime.now(timezone.utc)
+    trial_end = joined + timedelta(days=settings.trial_days)
+    now = datetime.now(timezone.utc)
+    trial_active = not premium and now < trial_end
+    seconds_left = max(0, int((trial_end - now).total_seconds()))
+    days_left = -(-seconds_left // 86400) if trial_active else 0  # round up
+    return {
+        "premium": premium,
+        "trial_active": trial_active,
+        "trial_days_left": days_left,
+        "trial_ends_at": trial_end.astimezone(TASHKENT_TZ).strftime("%d.%m.%Y %H:%M"),
+        "full_access": premium or trial_active,
+        "leaderboard_limit": 50 if premium else 5,
+    }
+
+
 def ai_daily_limit() -> int:
     raw = os.environ.get("AI_DAILY_LIMIT", "30").strip()
     return max(0, int(raw)) if raw.isdigit() else 30
@@ -223,8 +267,8 @@ def take_ai_question(tg_id: int) -> tuple[bool, int]:
     Admins are not limited. The limit keeps the free Gemini quota (and any bill)
     under control; set AI_DAILY_LIMIT to change it.
     """
-    if is_admin(tg_id):
-        return True, 999
+    if get_access(tg_id)["premium"]:
+        return True, 999  # subscribers and admins: no daily limit
     limit = ai_daily_limit()
     day = _today_tashkent()
     with db_session() as conn:
@@ -241,6 +285,45 @@ def take_ai_question(tg_id: int) -> tuple[bool, int]:
         )
         conn.execute("DELETE FROM tg_ai_usage WHERE day < date(?, '-7 days')", (day,))
         return True, limit - used - 1
+
+
+def tts_daily_limit() -> int:
+    raw = os.environ.get("TTS_DAILY_LIMIT", "60").strip()
+    return max(0, int(raw)) if raw.isdigit() else 60
+
+
+def take_tts_play(tg_id: int) -> tuple[bool, int]:
+    """Count one pronunciation (MP3) for today. Returns (allowed, plays_left_today).
+
+    Pro subscribers and admins are not limited; everyone else gets
+    TTS_DAILY_LIMIT plays a day (60 by default).
+    """
+    if get_access(tg_id)["premium"]:
+        return True, 999
+    limit = tts_daily_limit()
+    day = _today_tashkent()
+    with db_session() as conn:
+        row = conn.execute("SELECT used FROM tg_tts_usage WHERE tg_id = ? AND day = ?", (tg_id, day)).fetchone()
+        used = int(row["used"]) if row else 0
+        if used >= limit:
+            return False, 0
+        conn.execute(
+            """
+            INSERT INTO tg_tts_usage (tg_id, day, used) VALUES (?, ?, 1)
+            ON CONFLICT(tg_id, day) DO UPDATE SET used = used + 1
+            """,
+            (tg_id, day),
+        )
+        conn.execute("DELETE FROM tg_tts_usage WHERE day < date(?, '-7 days')", (day,))
+        return True, limit - used - 1
+
+
+def refund_tts_play(tg_id: int) -> None:
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE tg_tts_usage SET used = MAX(0, used - 1) WHERE tg_id = ? AND day = ?",
+            (tg_id, _today_tashkent()),
+        )
 
 
 def refund_ai_question(tg_id: int) -> None:
@@ -541,14 +624,20 @@ def get_bot_unit_questions(unit_id: int) -> list[dict[str, Any]]:
         return [_row_to_question(r) for r in rows]
 
 
-def get_diagnostic_20_questions() -> list[dict[str, Any]]:
+def _free_filter(free_only: bool, keyword: str) -> str:
+    """SQL condition limiting questions to free units (the 50-question free tier)."""
+    return f"{keyword} bu.is_free = 1" if free_only else ""
+
+
+def get_diagnostic_20_questions(free_only: bool = False) -> list[dict[str, Any]]:
     with db_session() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT bq.*, bc.title AS topic_label
             FROM bot_questions bq
             JOIN bot_units bu ON bu.id = bq.unit_id
             JOIN bot_categories bc ON bc.id = bu.category_id
+            {_free_filter(free_only, "WHERE")}
             ORDER BY RANDOM()
             LIMIT 20
             """
@@ -556,14 +645,15 @@ def get_diagnostic_20_questions() -> list[dict[str, Any]]:
         return [_row_to_question(r) for r in rows]
 
 
-def get_daily_10_questions() -> list[dict[str, Any]]:
+def get_daily_10_questions(free_only: bool = False) -> list[dict[str, Any]]:
     with db_session() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT bq.*, bc.title AS topic_label
             FROM bot_questions bq
             JOIN bot_units bu ON bu.id = bq.unit_id
             JOIN bot_categories bc ON bc.id = bu.category_id
+            {_free_filter(free_only, "WHERE")}
             ORDER BY RANDOM()
             LIMIT 10
             """
@@ -571,14 +661,15 @@ def get_daily_10_questions() -> list[dict[str, Any]]:
         return [_row_to_question(r) for r in rows]
 
 
-def get_marathon_50_questions() -> list[dict[str, Any]]:
+def get_marathon_50_questions(free_only: bool = False) -> list[dict[str, Any]]:
     with db_session() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT bq.*, bc.title AS topic_label
             FROM bot_questions bq
             JOIN bot_units bu ON bu.id = bq.unit_id
             JOIN bot_categories bc ON bc.id = bu.category_id
+            {_free_filter(free_only, "WHERE")}
             ORDER BY RANDOM()
             LIMIT 50
             """
@@ -586,7 +677,7 @@ def get_marathon_50_questions() -> list[dict[str, Any]]:
         return [_row_to_question(r) for r in rows]
 
 
-def get_smart_adaptive_questions(tg_id: int, limit: int = 10) -> tuple[str, list[dict[str, Any]]]:
+def get_smart_adaptive_questions(tg_id: int, limit: int = 10, free_only: bool = False) -> tuple[str, list[dict[str, Any]]]:
     selected: list[dict[str, Any]] = []
     seen_prompts: set[str] = set()
 
@@ -601,12 +692,12 @@ def get_smart_adaptive_questions(tg_id: int, limit: int = 10) -> tuple[str, list
     with db_session() as conn:
         if focus_topic and len(selected) < limit:
             weak_rows = conn.execute(
-                """
+                f"""
                 SELECT bq.*, bc.title AS topic_label
                 FROM bot_questions bq
                 JOIN bot_units bu ON bu.id = bq.unit_id
                 JOIN bot_categories bc ON bc.id = bu.category_id
-                WHERE bc.title = ?
+                WHERE bc.title = ? {_free_filter(free_only, "AND")}
                 ORDER BY RANDOM()
                 LIMIT ?
                 """,
@@ -620,11 +711,12 @@ def get_smart_adaptive_questions(tg_id: int, limit: int = 10) -> tuple[str, list
 
         if len(selected) < limit:
             extra_rows = conn.execute(
-                """
+                f"""
                 SELECT bq.*, bc.title AS topic_label
                 FROM bot_questions bq
                 JOIN bot_units bu ON bu.id = bq.unit_id
                 JOIN bot_categories bc ON bc.id = bu.category_id
+                {_free_filter(free_only, "WHERE")}
                 ORDER BY RANDOM()
                 LIMIT ?
                 """,
@@ -749,7 +841,7 @@ def _apply_answer_metrics(
     return xp_gain
 
 
-def resolve_answer_key(tg_id: int, prompt: str) -> dict[str, Any] | None:
+def resolve_answer_key(tg_id: int, prompt: str, options: list[str] | None = None) -> dict[str, Any] | None:
     """Look up the real answer for a question the Mini App sent back.
 
     The Mini App used to send its own correct_index, so anyone could post
@@ -761,10 +853,16 @@ def resolve_answer_key(tg_id: int, prompt: str) -> dict[str, Any] | None:
     if not text:
         return None
     with db_session() as conn:
-        row = conn.execute(
-            "SELECT options_json, correct_index, explanation FROM bot_questions WHERE prompt = ? LIMIT 1",
+        rows = conn.execute(
+            "SELECT options_json, correct_index, explanation FROM bot_questions WHERE prompt = ?",
             (text,),
-        ).fetchone()
+        ).fetchall()
+        # Two questions can share a prompt (e.g. added in the Admin Studio):
+        # prefer the one whose options match what the learner saw.
+        row = None
+        if rows:
+            wanted = [str(o).strip() for o in (options or [])]
+            row = next((r for r in rows if json.loads(r["options_json"] or "[]") == wanted), rows[0])
         if not row:
             row = conn.execute(
                 """

@@ -725,6 +725,8 @@ def seed_english_pro_data() -> None:
             conn.execute("DELETE FROM tg_topic_stats")
             conn.execute("DELETE FROM tg_wrong_answers")
             conn.execute("DELETE FROM tg_inline_sessions")
+            # the packs were wiped with the units above, so let them be added again
+            conn.execute("DELETE FROM bot_meta WHERE key LIKE 'pack:%'")
             conn.execute(
                 "INSERT OR REPLACE INTO bot_meta (key, val) VALUES ('curriculum_v', ?)",
                 (curriculum_version,),
@@ -764,6 +766,11 @@ def seed_english_pro_data() -> None:
                             """,
                             (unit_id, prompt, json.dumps(options, ensure_ascii=False), correct_index, explanation),
                         )
+
+        from .pro_pack import apply_free_tier, seed_pro_pack
+
+        seed_pro_pack(conn)
+        apply_free_tier(conn)
 
         cards_cnt = conn.execute("SELECT COUNT(*) FROM english_cards").fetchone()[0]
         if cards_cnt == 0:

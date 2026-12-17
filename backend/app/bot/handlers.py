@@ -16,6 +16,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    InlineKeyboardMarkup,
     BotCommand,
     BufferedInputFile,
     CallbackQuery,
@@ -112,6 +113,42 @@ def _welcome_text(user: dict[str, Any]) -> str:
     )
 
 
+def _access_status(access: dict[str, Any]) -> str:
+    if access["premium"]:
+        return "💎 Premium obuna faol"
+    if access["trial_active"]:
+        return f"⏳ Bepul sinov: {access['trial_days_left']} kun qoldi ({access['trial_ends_at']} gacha)"
+    return "🔒 Bepul sinov tugagan, obuna yo‘q"
+
+
+def _with_subscribe_row(kb: InlineKeyboardMarkup | None) -> InlineKeyboardMarkup:
+    """Add the subscribe button under an existing inline keyboard."""
+    url = get_bot_settings().subscribe_url
+    rows = list(kb.inline_keyboard) if kb else []
+    rows.append(keyboards.subscribe_keyboard(url).inline_keyboard[0])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _tts_allowed(message: Message | None, tg_id: int) -> bool:
+    """Daily pronunciation limit for non-subscribers; tells the user when it's reached."""
+    allowed, _left = db.take_tts_play(tg_id)
+    if not allowed and message is not None:
+        await message.answer(
+            texts.html_text("tts_limit", limit=db.tts_daily_limit()),
+            parse_mode="HTML",
+            reply_markup=keyboards.subscribe_keyboard(get_bot_settings().subscribe_url),
+        )
+    return allowed
+
+
+async def _send_paywall(message: Message) -> None:
+    await message.answer(
+        texts.html_text("paywall"),
+        parse_mode="HTML",
+        reply_markup=keyboards.subscribe_keyboard(get_bot_settings().subscribe_url),
+    )
+
+
 async def _safe_edit(cb: CallbackQuery, text: str, reply_markup=None) -> None:
     if not cb.message:
         return
@@ -142,15 +179,17 @@ def _resolve_question_set(
     chunk_str: str,
     user_id: int,
 ) -> tuple[str, str, list[dict[str, Any]]]:
+    # Without the trial or a subscription, mixed quizzes use only the 50 free questions.
+    free_only = not db.get_access(user_id)["full_access"]
     if kind == "smart":
-        label, all_qs = db.get_smart_adaptive_questions(user_id, limit=10)
+        label, all_qs = db.get_smart_adaptive_questions(user_id, limit=10, free_only=free_only)
         return label, "menu:cats", all_qs
     if kind == "diag20":
-        return "CEFR & IELTS Diagnostika (20 savol)", "menu:cats", db.get_diagnostic_20_questions()
+        return "CEFR & IELTS Diagnostika (20 savol)", "menu:cats", db.get_diagnostic_20_questions(free_only)
     if kind == "daily10":
-        return "Kunlik 10 savol Sprint", "menu:cats", db.get_daily_10_questions()
+        return "Kunlik 10 savol Sprint", "menu:cats", db.get_daily_10_questions(free_only)
     if kind == "marathon50":
-        return "C1 & IELTS Grand Marathon (50 savol)", "menu:cats", db.get_marathon_50_questions()
+        return "C1 & IELTS Grand Marathon (50 savol)", "menu:cats", db.get_marathon_50_questions(free_only)
     if kind == "errors":
         return "Xato Laboratoriyasi (Zaif savollar)", "menu:errors", db.list_error_notebook(user_id, limit=20)
     if kind == "bot":
@@ -435,7 +474,7 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
     )
     await message.answer(
         _welcome_text(user),
-        reply_markup=keyboards.welcome_inline_keyboard(miniapp_url=miniapp_url),
+        reply_markup=keyboards.welcome_inline_keyboard(miniapp_url=miniapp_url, subscribe_url=settings.subscribe_url),
         parse_mode="HTML",
     )
 
@@ -459,6 +498,19 @@ async def cmd_stop(message: Message) -> None:
         await message.answer("⏹ Poll to‘xtatilmoqda...")
     else:
         await message.answer("Hozir ishlayotgan poll yo‘q.")
+
+
+@router.message(Command("obuna"))
+@router.message(texts.MenuButton("btn_subscribe"))
+async def msg_subscribe(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    user, _ = await _ensure_user(message)
+    access = db.get_access(user)
+    await message.answer(
+        texts.html_text("subscribe_info", status=_access_status(access)),
+        parse_mode="HTML",
+        reply_markup=keyboards.subscribe_keyboard(get_bot_settings().subscribe_url),
+    )
 
 
 @router.message(Command("cancel"))
@@ -493,7 +545,7 @@ async def msg_sprint_hub(message: Message, state: FSMContext) -> None:
 async def cmd_test20(message: Message, state: FSMContext) -> None:
     await state.clear()
     user, _ = await _ensure_user(message)
-    qs = db.get_diagnostic_20_questions()
+    qs = db.get_diagnostic_20_questions(not db.get_access(user)["full_access"])
     sid = db.create_inline_quiz_session(user["tg_id"], "CEFR & IELTS Diagnostika (20 savol)", "diag20", 0, qs)
     sess = db.get_inline_quiz_session(sid)
     if sess:
@@ -505,7 +557,7 @@ async def cmd_test20(message: Message, state: FSMContext) -> None:
 async def cmd_daily(message: Message, state: FSMContext) -> None:
     await state.clear()
     user, _ = await _ensure_user(message)
-    qs = db.get_daily_10_questions()
+    qs = db.get_daily_10_questions(not db.get_access(user)["full_access"])
     sid = db.create_inline_quiz_session(user["tg_id"], "Kunlik 10 savol Sprint", "daily10", 0, qs)
     sess = db.get_inline_quiz_session(sid)
     if sess:
@@ -658,8 +710,12 @@ async def _send_live_word_audio(message: Message, raw_word: str) -> None:
             parse_mode="HTML",
         )
 
+    uid = message.from_user.id if message.from_user else message.chat.id
+    if not await _tts_allowed(message, uid):
+        return
     audio_bytes = await vocab_service.synthesize_pronunciation_mp3(word_to_say)
     if not audio_bytes:
+        db.refund_tts_play(uid)
         await message.answer("🔇 Talaffuz audiosini hozir yaratib bo‘lmadi. Birozdan keyin qayta urinib ko‘ring.")
     else:
         ipa_suffix = f" ({info['ipa']})" if info.get("ipa") else ""
@@ -709,9 +765,14 @@ async def cb_srs_rate(cb: CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("srs:say:"))
 async def cb_srs_say(cb: CallbackQuery) -> None:
     word = cb.data.split(":", 2)[2]
+    if not await _tts_allowed(cb.message if cb.message else None, cb.from_user.id):
+        await _safe_answer(cb, "Bugungi talaffuz limiti tugadi")
+        return
     await _safe_answer(cb, "🔊 Talaffuz yuborilmoqda...")
     info = await vocab_service.lookup_word_with_audio(word)
     audio_bytes = await vocab_service.synthesize_pronunciation_mp3(word)
+    if not audio_bytes:
+        db.refund_tts_play(cb.from_user.id)
     if audio_bytes and cb.message:
         ipa_suffix = f" ({info['ipa']})" if info.get("ipa") else ""
         await cb.message.answer_audio(
@@ -793,7 +854,8 @@ async def _send_radar_profile(chat_id: int, tg_id: int, bot: Bot) -> None:
         f"📈 <b>PROFIL &amp; CEFR RADARI</b>\n\n"
         f"👤 <b>{html.escape(user['first_name'])}</b>  ·  <code>ID: {user['tg_id']}</code>\n"
         f"🏷 Daraja: <b>{html.escape(badge)}</b>  ·  🔥 Streak: <b>{user['streak_days']} kun</b>\n"
-        f"✨ XP: <b>{user['xp']}</b>  ·  🏅 O‘rin: <b>#{rank}/{total}</b>\n\n"
+        f"✨ XP: <b>{user['xp']}</b>  ·  🏅 O‘rin: <b>#{rank}/{total}</b>\n"
+        f"{html.escape(_access_status(db.get_access(user)))}\n\n"
         f"🎓 <b>Taxminiy CEFR:</b> {html.escape(cefr)}\n"
         f"📊 <b>IELTS ko‘rsatkichi:</b> {html.escape(ielts_band)}\n"
         f"🎯 <b>Aniqlik:</b> {cor}/{ans} ({pct}%)  ·  🧠 Xatolar: {errs}  ·  🎙 SRS: {srs_done}"
@@ -956,13 +1018,13 @@ async def cb_category_units(cb: CallbackQuery) -> None:
         f"<b>{html.escape(cat['title'])}</b>\n<i>{html.escape(cat['description'])}</i>\n\nUnitni tanlang:",
         keyboards.units_keyboard(
             units,
-            has_full_access=bool(user.get("vip_unlocked", 0)) or db.is_admin(cb.from_user.id),
+            has_full_access=db.get_access(user)["full_access"],
         ),
     )
 
 
 def _can_access_unit(user: dict[str, Any], unit: dict[str, Any], tg_id: int) -> bool:
-    return bool(unit.get("is_free", 1)) or bool(user.get("vip_unlocked", 0)) or db.is_admin(tg_id)
+    return bool(unit.get("is_free", 1)) or db.get_access(user)["full_access"]
 
 
 @router.callback_query(F.data.startswith("bunit:"))
@@ -977,15 +1039,12 @@ async def cb_unit_chunks(cb: CallbackQuery) -> None:
         await _safe_answer(cb, "Unit topilmadi", show_alert=True)
         return
     if not _can_access_unit(user, unit, cb.from_user.id):
-        settings = get_bot_settings()
         await _safe_answer(cb, "🔒 Bu dars Premium obuna uchun!", show_alert=True)
         await _safe_edit(
             cb,
             f"🔒 <b>{html.escape(unit['title'])} — PREMIUM DARS</b>\n\n"
-            "Har bir bo‘limning dastlabki <b>2 ta darsi bepul</b>. "
-            "3-dars va barcha C1/Listening Premium darslarni ochish uchun ustoz bilan bog‘laning:\n"
-            f"👉 {html.escape(settings.vip_handle)}",
-            keyboards.units_keyboard(db.list_category_units(unit["category_id"])),
+            "Bepul sinov muddatingiz tugagan. Premium darslarni ochish uchun obuna oling 👇",
+            _with_subscribe_row(keyboards.units_keyboard(db.list_category_units(unit["category_id"]))),
         )
         return
 
@@ -1175,16 +1234,23 @@ async def cb_board_btn(cb: CallbackQuery) -> None:
     await _safe_answer(cb)
     user, _ = await _ensure_user(cb)
     settings = get_bot_settings()
-    board = db.get_leaderboard(10)
+    access = db.get_access(user)
+    limit = access["leaderboard_limit"]
+    board = db.get_leaderboard(limit)
     medals = ["🥇", "🥈", "🥉"]
     lines = [
         f"{medals[i] if i < 3 else f'{i + 1}.'} <b>{html.escape(item['first_name'])}</b> — {item['xp']} XP (🔥 {item['streak_days']}k · {item['correct_count']} ✅)"
         for i, item in enumerate(board)
     ]
+    kb = keyboards.profile_radar_keyboard(user["tg_id"], settings, False)
+    note = ""
+    if not access["premium"]:
+        note = "\n\n💎 <i>Top 50 reytingni ko‘rish uchun obuna oling.</i>"
+        kb = _with_subscribe_row(kb)
     if cb.message:
         await cb.message.answer(
-            "🏆 <b>TOP 10 REYTING</b>\n\n" + ("\n".join(lines) if lines else "Ma’lumot yo‘q"),
-            reply_markup=keyboards.profile_radar_keyboard(user["tg_id"], settings, False),
+            f"🏆 <b>TOP {limit} REYTING</b>\n\n" + ("\n".join(lines) if lines else "Ma’lumot yo‘q") + note,
+            reply_markup=kb,
             parse_mode="HTML",
         )
 
@@ -1510,6 +1576,7 @@ BOT_COMMANDS = [
     BotCommand(command="myquiz", description="Word/PDF/AI quiz yaratish"),
     BotCommand(command="ai", description="AI Ustoz — savol-javob"),
     BotCommand(command="status", description="Profil & CEFR Radari"),
+    BotCommand(command="obuna", description="Premium obuna olish"),
     BotCommand(command="stop", description="Ishlayotgan poll'ni to'xtatish"),
     BotCommand(command="help", description="Yordam"),
 ]
@@ -1574,7 +1641,7 @@ async def inactivity_nudge_worker(bot: Bot) -> None:
                     await bot.send_message(
                         u["tg_id"],
                         msg,
-                        reply_markup=keyboards.welcome_inline_keyboard(miniapp_url=miniapp_url),
+                        reply_markup=keyboards.welcome_inline_keyboard(miniapp_url=miniapp_url, subscribe_url=settings.subscribe_url),
                         parse_mode="HTML",
                     )
                 db.mark_user_nudged(u["tg_id"])
@@ -1610,6 +1677,10 @@ async def _answer_with_ai(message: Message, state: FSMContext, question: str) ->
     from .ai_service import ask_english_tutor
 
     user_id = message.from_user.id if message.from_user else message.chat.id
+    if not db.get_access(user_id)["full_access"]:
+        await state.clear()
+        await _send_paywall(message)
+        return
     allowed, left = db.take_ai_question(user_id)
     if not allowed:
         await message.answer(
@@ -1645,6 +1716,10 @@ async def _answer_with_ai(message: Message, state: FSMContext, question: str) ->
 async def cmd_ai(message: Message, state: FSMContext) -> None:
     """Enter AI tutor mode; "/ai question" also answers right away."""
     await state.clear()
+    user, _ = await _ensure_user(message)
+    if not db.get_access(user)["full_access"]:
+        await _send_paywall(message)
+        return
     await state.set_state(AiTutorState.chatting)
     parts = (message.text or "").split(maxsplit=1)
     question = parts[1].strip() if parts[0].startswith("/") and len(parts) > 1 else ""

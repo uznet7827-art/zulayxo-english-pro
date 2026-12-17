@@ -93,6 +93,32 @@ _DEFS: list[TextDef] = [
         "🚀 **{name}**, har kuni oz-ozdan mashq qilish katta natija beradi! Qoidani ko‘rib, 5 ta test yechib ko‘ring.",
         ("name", "xp"), 3000,
     ),
+    TextDef(
+        "subscribe_info", "messages", "Obuna olish xabari",
+        "💎 **Premium obuna**\n\n"
+        "Obuna bilan:\n"
+        "• 🤖 AI Ustozdan cheklovsiz foydalanasiz\n"
+        "• 🔓 Barcha Premium darslar va 325+ savol ochiladi\n"
+        "• 🎙 So‘zlar talaffuzi cheksiz\n"
+        "• 🏆 Reytingda Top 50 ni ko‘rasiz\n"
+        "• 🎨 Mini App rangli dizayni\n\n"
+        "Sizning holatingiz: {status}\n\n"
+        "Obuna olish uchun pastdagi tugmani bosing 👇",
+        ("status",), 2000,
+    ),
+    TextDef(
+        "paywall", "messages", "Sinov tugaganda chiqadigan xabar",
+        "🔒 **3 kunlik bepul sinov muddatingiz tugadi.**\n\n"
+        "AI Ustoz va Premium darslardan foydalanishni davom ettirish uchun obuna oling. "
+        "Bepul darslar va mashqlar ochiq qoladi.",
+        (), 1000,
+    ),
+    TextDef(
+        "tts_limit", "messages", "Talaffuz limiti tugaganda",
+        "🔇 Bugungi **{limit} ta** bepul talaffuz tugadi. Ertaga yana tinglashingiz mumkin.\n\n"
+        "💎 Pro obuna bilan talaffuz cheksiz.",
+        ("limit",), 800,
+    ),
     # --- Bottom menu (reply keyboard) ---
     TextDef("btn_miniapp", "menu", "Mini App tugmasi", "🚀 Zulayho App (Mini App)", (), 40, True),
     TextDef("btn_smart", "menu", "Tezkor mashq tugmasi", "⚡ Tezkor Mashq (Smart Quiz)", (), 40, True),
@@ -101,6 +127,7 @@ _DEFS: list[TextDef] = [
     TextDef("btn_errors", "menu", "Xato Laboratoriyasi tugmasi", "🧠 Xato Laboratoriyasi", (), 40, True),
     TextDef("btn_vocab", "menu", "Lug‘at tugmasi", "🎙 Talaffuz & SRS Lug'at", (), 40, True),
     TextDef("btn_profile", "menu", "Profil tugmasi", "📈 Profil & Radar", (), 40, True),
+    TextDef("btn_subscribe", "menu", "Obuna olish tugmasi", "💎 Obuna olish", (), 40, True),
     TextDef("menu_placeholder", "menu", "Yozish maydonidagi kulrang matn", "Zulayho Teaches English · bo'lim tanlang...", (), 64, True),
     # --- Buttons under the /start message ---
     TextDef("wbtn_miniapp", "start_buttons", "Mini App", "🚀 Zulayho Mini App (Interaktiv Studiya)", (), 60, True),
@@ -110,10 +137,13 @@ _DEFS: list[TextDef] = [
     TextDef("wbtn_academy", "start_buttons", "Akademiya", "🎓 Akademiya (6 bo'lim)", (), 60, True),
     TextDef("wbtn_vocab", "start_buttons", "Lug‘at", "🎙 Talaffuz & SRS Lug'at", (), 60, True),
     TextDef("wbtn_idioms", "start_buttons", "Idiomlar", "💬 Idiomlar & Phrasals", (), 60, True),
+    TextDef("wbtn_subscribe", "start_buttons", "Obuna olish", "💎 Premium obuna olish", (), 60, True),
 ]
 
 DEFS: dict[str, TextDef] = {d.key: d for d in _DEFS}
-MENU_BUTTON_KEYS = ("btn_miniapp", "btn_smart", "btn_ai", "btn_academy", "btn_errors", "btn_vocab", "btn_profile")
+MENU_BUTTON_KEYS = (
+    "btn_miniapp", "btn_smart", "btn_ai", "btn_academy", "btn_errors", "btn_vocab", "btn_profile", "btn_subscribe",
+)
 
 _cache: dict[str, str] | None = None
 _lock = threading.Lock()

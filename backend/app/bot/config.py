@@ -23,6 +23,8 @@ class BotSettings:
     community_channel_id: str
     support_handle: str
     vip_handle: str
+    subscribe_url: str
+    trial_days: int
 
     @property
     def is_https_web(self) -> bool:
@@ -61,4 +63,6 @@ def get_bot_settings() -> BotSettings:
         community_channel_id=os.environ.get("COMMUNITY_CHANNEL_ID", "").strip(),
         support_handle=os.environ.get("SUPPORT_HANDLE", "@Xoldarxojayev").strip(),
         vip_handle=os.environ.get("VIP_HANDLE", "@Xoldarxojayev").strip(),
+        subscribe_url=os.environ.get("SUBSCRIBE_URL", "https://t.me/Active_Copywriter").strip(),
+        trial_days=max(0, int(os.environ.get("TRIAL_DAYS", "3") or 3)),
     )

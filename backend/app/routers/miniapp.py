@@ -25,6 +25,7 @@ from ..bot.db import (
     get_custom_quiz_with_questions,
     get_daily_10_questions,
     get_diagnostic_20_questions,
+    get_access,
     get_leaderboard,
     get_marathon_50_questions,
     get_player_rank_badge,
@@ -38,6 +39,9 @@ from ..bot.db import (
     list_error_notebook,
     list_srs_vocabulary,
     record_srs_review,
+    refund_tts_play,
+    take_tts_play,
+    tts_daily_limit,
     resolve_answer_key,
     save_custom_quiz,
     search_english_cards,
@@ -145,6 +149,7 @@ def resolve_miniapp_actor(
 
 def _serialize_profile(tg_id: int) -> dict[str, Any]:
     user, rank_pos, total_users = get_user_rank_and_stats(tg_id)
+    access = get_access(user)
     cefr, acc_pct, ielts_band = estimate_cefr_and_ielts(
         user["correct_count"], user["answered_count"]
     )
@@ -164,7 +169,8 @@ def _serialize_profile(tg_id: int) -> dict[str, Any]:
         "total_users": total_users,
         "pending_errors": count_pending_errors(tg_id),
         "srs_mastered": count_srs_mastered(tg_id),
-        "is_premium": bool(user.get("vip_unlocked", 1)) or (tg_id in get_bot_settings().admin_chat_ids),
+        "is_premium": access["premium"],
+        "access": access,
         "topic_radar": get_topic_breakdown(tg_id),
     }
 
@@ -178,7 +184,8 @@ def miniapp_bootstrap(actor: dict[str, Any] = Depends(resolve_miniapp_actor)) ->
         cat_item["units"] = list_category_units(cat["id"])
         categories.append(cat_item)
 
-    raw_leaders = get_leaderboard(limit=10)
+    # Top 5 without a subscription, Top 50 with one.
+    raw_leaders = get_leaderboard(limit=get_access(tg_id)["leaderboard_limit"])
     leaders = []
     for idx, row in enumerate(raw_leaders, start=1):
         cefr, acc_pct, ielts_band = estimate_cefr_and_ielts(
@@ -208,6 +215,7 @@ def miniapp_bootstrap(actor: dict[str, Any] = Depends(resolve_miniapp_actor)) ->
             "is_telegram": actor["is_telegram"],
             "bot_username": get_bot_settings().bot_username,
             "brand_title": get_bot_settings().brand_title,
+            "subscribe_url": get_bot_settings().subscribe_url,
         },
         "profile": _serialize_profile(tg_id),
         "categories": categories,
@@ -231,14 +239,15 @@ def miniapp_get_quiz(
     rule_uz = ""
     is_free = 1
     locked = False
+    free_only = not get_access(tg_id)["full_access"]
     if mode == "smart":
-        title, questions = get_smart_adaptive_questions(tg_id, limit=10)
+        title, questions = get_smart_adaptive_questions(tg_id, limit=10, free_only=free_only)
     elif mode == "diag20":
-        title, questions = "Diagnostic Test · 20 savol", get_diagnostic_20_questions()
+        title, questions = "Diagnostic Test · 20 savol", get_diagnostic_20_questions(free_only)
     elif mode == "daily10":
-        title, questions = "Kunlik 10 savol Sprint", get_daily_10_questions()
+        title, questions = "Kunlik 10 savol Sprint", get_daily_10_questions(free_only)
     elif mode == "marathon50":
-        title, questions = "50 savollik marafon", get_marathon_50_questions()
+        title, questions = "50 savollik marafon", get_marathon_50_questions(free_only)
     elif mode == "errors":
         title, questions = "Xatolar ustida ishlash", list_error_notebook(tg_id, limit=20)
     elif mode == "unit":
@@ -250,8 +259,7 @@ def miniapp_get_quiz(
         title = f"{unit['category_title']} · {unit['title']}"
         rule_uz = unit.get("rule_uz") or ""
         is_free = int(unit.get("is_free", 1))
-        user_prof = _serialize_profile(tg_id)
-        if is_free == 0 and not user_prof["is_premium"]:
+        if is_free == 0 and not get_access(tg_id)["full_access"]:
             locked = True
             questions = []
         else:
@@ -285,7 +293,7 @@ def miniapp_submit_answer(
 ) -> dict[str, Any]:
     tg_id = actor["tg_id"]
     # Never trust the client's correct_index: take the key from the server's banks.
-    key = resolve_answer_key(tg_id, payload.prompt)
+    key = resolve_answer_key(tg_id, payload.prompt, payload.options)
     if key is None:
         raise HTTPException(status_code=400, detail="Savol topilmadi. Mashqni qaytadan oching.")
     correct_index = key["correct_index"]
@@ -370,14 +378,25 @@ async def miniapp_dictionary(
 
 
 @router.get("/pronounce")
-async def miniapp_pronounce(text: str = Query(..., min_length=1, max_length=200)) -> Response:
+async def miniapp_pronounce(
+    text: str = Query(..., min_length=1, max_length=200),
+    actor: dict[str, Any] = Depends(resolve_miniapp_actor),
+) -> Response:
+    # Pronunciation counts against the daily limit for non-subscribers.
+    allowed, left = take_tts_play(actor["tg_id"])
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Bugungi {tts_daily_limit()} ta bepul talaffuz tugadi. Pro obuna bilan cheksiz.",
+        )
     audio_bytes = await synthesize_pronunciation_mp3(text)
     if not audio_bytes:
+        refund_tts_play(actor["tg_id"])
         raise HTTPException(status_code=503, detail="Ovozli talaffuzni yaratib bo'lmadi.")
     return Response(
         content=audio_bytes,
         media_type="audio/mpeg",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "private, no-store", "X-TTS-Left": str(left)},
     )
 
 

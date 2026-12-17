@@ -28,7 +28,14 @@ def miniapp_open_keyboard(miniapp_url: str) -> InlineKeyboardMarkup:
 
 def ai_tutor_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="❌ AI suhbatini tugatish", callback_data="ai:stop")]]
+        inline_keyboard=[[InlineKeyboardButton(text="❌ AI suhbatini tugatish", callback_data="ai:stop", style="danger")]]
+    )
+
+
+def subscribe_keyboard(url: str) -> InlineKeyboardMarkup:
+    """Opens the subscription contact directly (t.me link)."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=texts.label("wbtn_subscribe"), url=url, style="success")]]
     )
 
 
@@ -40,11 +47,12 @@ def main_reply_keyboard(miniapp_url: str | None = None) -> ReplyKeyboardMarkup:
         # Telegram identity (initData is empty), so the app showed "Mehmon
         # O'quvchi". This is a plain text button; the bot answers it with an
         # inline web_app button, which does pass the user's identity.
-        rows.append([KeyboardButton(text=texts.label("btn_miniapp"))])
+        rows.append([KeyboardButton(text=texts.label("btn_miniapp"), style="primary")])
     rows.extend([
-        [KeyboardButton(text=texts.label("btn_smart")), KeyboardButton(text=texts.label("btn_ai"))],
+        [KeyboardButton(text=texts.label("btn_smart")), KeyboardButton(text=texts.label("btn_ai"), style="primary")],
         [KeyboardButton(text=texts.label("btn_academy")), KeyboardButton(text=texts.label("btn_errors"))],
         [KeyboardButton(text=texts.label("btn_vocab")), KeyboardButton(text=texts.label("btn_profile"))],
+        [KeyboardButton(text=texts.label("btn_subscribe"), style="success")],
     ])
     return ReplyKeyboardMarkup(
         keyboard=rows,
@@ -54,17 +62,18 @@ def main_reply_keyboard(miniapp_url: str | None = None) -> ReplyKeyboardMarkup:
     )
 
 
-def welcome_inline_keyboard(miniapp_url: str | None = None) -> InlineKeyboardMarkup:
+def welcome_inline_keyboard(miniapp_url: str | None = None, subscribe_url: str | None = None) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if miniapp_url and miniapp_url.lower().startswith("https://"):
         rows.append([
             InlineKeyboardButton(
                 text=texts.label("wbtn_miniapp"),
                 web_app=WebAppInfo(url=miniapp_url),
+                style="primary",
             )
         ])
     rows.extend([
-        [InlineKeyboardButton(text=texts.label("wbtn_daily"), callback_data="card:daily10:0:0")],
+        [InlineKeyboardButton(text=texts.label("wbtn_daily"), callback_data="card:daily10:0:0", style="success")],
         [InlineKeyboardButton(text=texts.label("wbtn_smart"), callback_data="card:smart:0:0")],
         [
             InlineKeyboardButton(text=texts.label("wbtn_diag"), callback_data="card:diag20:0:0"),
@@ -75,6 +84,8 @@ def welcome_inline_keyboard(miniapp_url: str | None = None) -> InlineKeyboardMar
             InlineKeyboardButton(text=texts.label("wbtn_idioms"), callback_data="idioms:list:all:0"),
         ],
     ])
+    if subscribe_url:
+        rows.append([InlineKeyboardButton(text=texts.label("wbtn_subscribe"), url=subscribe_url, style="success")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -209,7 +220,7 @@ def inline_feedback_keyboard(session_id: str, next_idx: int, has_next: bool, tot
 
 def poll_stop_keyboard(chat_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="⏹ Poll'ni to'xtatish", callback_data=f"stop:{chat_id}")]]
+        inline_keyboard=[[InlineKeyboardButton(text="⏹ Poll'ni to'xtatish", callback_data=f"stop:{chat_id}", style="danger")]]
     )
 
 
