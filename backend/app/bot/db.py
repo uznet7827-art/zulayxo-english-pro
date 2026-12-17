@@ -255,10 +255,14 @@ def upsert_tg_user(
         is_admin_user = 1 if tg_id in get_bot_settings().admin_chat_ids else 0
         conn.execute(
             """
-            INSERT INTO tg_users (tg_id, username, first_name, referred_by, vip_unlocked, xp, streak_days, last_active_day)
+            INSERT OR IGNORE INTO tg_users (tg_id, username, first_name, referred_by, vip_unlocked, xp, streak_days, last_active_day)
             VALUES (?, ?, ?, ?, ?, 50, 1, ?)
             """,
             (tg_id, clean_uname, clean_name, valid_ref, is_admin_user, today),
+        )
+        conn.execute(
+            "UPDATE tg_users SET username = ?, first_name = ?, last_active_at = datetime('now') WHERE tg_id = ?",
+            (clean_uname, clean_name, tg_id),
         )
 
         if valid_ref:
@@ -619,12 +623,13 @@ def _apply_answer_metrics(
 ) -> int:
     existing_user = conn.execute("SELECT tg_id FROM tg_users WHERE tg_id = ?", (tg_id,)).fetchone()
     if not existing_user:
+        is_admin_user = 1 if tg_id in get_bot_settings().admin_chat_ids else 0
         conn.execute(
             """
-            INSERT INTO tg_users (tg_id, username, first_name, vip_unlocked, xp, streak_days, last_active_day)
-            VALUES (?, ?, ?, 1, 50, 1, ?)
+            INSERT OR IGNORE INTO tg_users (tg_id, username, first_name, vip_unlocked, xp, streak_days, last_active_day)
+            VALUES (?, ?, ?, ?, 50, 1, ?)
             """,
-            (tg_id, (username or "").strip().lstrip("@").lower(), (first_name or "Learner").strip()[:80], _today_tashkent()),
+            (tg_id, (username or "").strip().lstrip("@").lower(), (first_name or "Learner").strip()[:80], is_admin_user, _today_tashkent()),
         )
 
     _touch_streak(conn, tg_id)
