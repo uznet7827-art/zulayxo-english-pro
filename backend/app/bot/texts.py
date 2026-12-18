@@ -291,9 +291,12 @@ class MenuButton(BaseFilter):
 
     async def __call__(self, message: Message) -> bool:
         text = message.text or ""
-        if text.startswith(VIP_PREFIX):  # VIP subscribers get a crowned menu
-            text = text[len(VIP_PREFIX):]
-        return bool(text) and text in (get(self.key), DEFS[self.key].default, *LEGACY_LABELS.get(self.key, ()))
+        if not text:
+            return False
+        names = (get(self.key), DEFS[self.key].default, *LEGACY_LABELS.get(self.key, ()))
+        # Old VIP menus put a crown in front of every label.
+        plain = text[len(VIP_PREFIX):] if text.startswith(VIP_PREFIX) else text
+        return text in names or plain in names
 
 
 def admin_listing() -> list[dict[str, object]]:

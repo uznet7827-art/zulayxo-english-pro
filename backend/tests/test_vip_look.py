@@ -52,3 +52,15 @@ def test_vip_change_sets_menu_button():
     asyncio.run(notify_vip_change(bot, 7, True))
     asyncio.run(notify_vip_change(bot, 7, False))
     assert bot.menu[0][0] == 7 and bot.menu[1][1].type == "default"
+
+
+def test_current_menu_labels_route_even_with_a_crown():
+    from app.bot.texts import MenuButton
+
+    class Msg:
+        text = texts.label("btn_subscribe")  # "👑 VIP olish" itself starts with the crown
+
+    assert asyncio.run(MenuButton("btn_subscribe")(Msg()))
+    for key in ("btn_miniapp", "btn_ai", "btn_academy", "btn_smart", "btn_errors", "btn_vocab", "btn_profile"):
+        Msg.text = texts.label(key)
+        assert asyncio.run(MenuButton(key)(Msg())), key
