@@ -50,21 +50,22 @@ _DEFS: list[TextDef] = [
     TextDef("menu_ready", "messages", "/start dagi birinchi qisqa xabar", "Studiya menyusi faol 👇", (), 200),
     TextDef(
         "help", "messages", "Yordam (/help)",
-        "📖 **{brand} — BUYRUQLAR**\n\n"
-        "/start — Studiya bosh menyusi\n"
-        "/smart — Smart Adaptive mashq\n"
-        "/test20 — CEFR Diagnostika (20 savol)\n"
-        "/daily — Kunlik 10 savol Sprint\n"
-        "/modules — Akademiya (6 xalqaro yo‘nalish)\n"
-        "/errors — Xato Laboratoriyasi\n"
-        "/vocab — SRS Lug‘at kartalari\n"
-        "/word so‘z — Jonli MP3 talaffuz + IPA\n"
-        "/idioms — Native Idiomlar, Phrasals & Nuances\n"
-        "/pdf — PDF Kutubxona\n"
-        "/myquiz — Word/Excel/PDF/AI quiz yaratish\n"
-        "/ai savol — AI Ustozdan so‘rash\n"
-        "/stop — ishlayotgan poll'ni to‘xtatish\n"
-        "/status — Profil & CEFR Radari",
+        "📖 **{brand} — buyruqlar**\n\n"
+        "/start — Menyu\n"
+        "/smart — Mashq\n"
+        "/daily — Kunlik test (10 savol)\n"
+        "/test20 — Daraja testi (20 savol)\n"
+        "/modules — Darslar\n"
+        "/errors — Xatolar ustida ishlash\n"
+        "/vocab — Lug‘at\n"
+        "/word so‘z — So‘z talaffuzi\n"
+        "/idioms — Idiomlar\n"
+        "/pdf — PDF kitoblar\n"
+        "/myquiz — O‘z testingizni yarating\n"
+        "/ai savol — AI Ustoz\n"
+        "/status — Profil\n"
+        "/obuna — VIP olish\n"
+        "/stop — Pollni to‘xtatish",
         ("brand",), 3500,
     ),
     TextDef(
@@ -94,17 +95,14 @@ _DEFS: list[TextDef] = [
         ("name", "xp"), 3000,
     ),
     TextDef(
-        "subscribe_info", "messages", "Obuna olish xabari",
-        "💎 **Premium obuna**\n\n"
-        "Obuna bilan:\n"
-        "• 🤖 AI Ustozdan cheklovsiz foydalanasiz\n"
-        "• 🔓 Barcha Premium darslar va 325+ savol ochiladi\n"
-        "• 🎙 So‘zlar talaffuzi cheksiz\n"
-        "• 🏆 Reytingda Top 50 ni ko‘rasiz\n"
-        "• 🎨 Mini App rangli dizayni\n\n"
-        "Sizning holatingiz: {status}\n\n"
-        "Obuna olish uchun pastdagi tugmani bosing 👇",
-        ("status",), 2000,
+        "subscribe_info", "messages", "«VIP olish» xabari (narxlar)",
+        "👑 **VIP obuna**\n\n"
+        "📘 1 ta bo‘lim — **{price_one} so‘m**\n"
+        "📚 Hamma bo‘limlar — **{price_all} so‘m**\n\n"
+        "VIP bilan: AI Ustoz cheksiz, barcha darslar, talaffuz cheksiz, reytingda Top 50.\n\n"
+        "Holatingiz: {status}\n\n"
+        "Tanlang — adminga yozasiz, to‘lov va ochish admin orqali 👇",
+        ("status", "price_one", "price_all"), 2000,
     ),
     TextDef(
         "paywall", "messages", "Sinov tugaganda chiqadigan xabar",
@@ -139,28 +137,28 @@ _DEFS: list[TextDef] = [
     ),
     TextDef(
         "vip_removed", "messages", "VIP o‘chirilganda o‘quvchiga xabar",
-        "ℹ️ VIP obunangiz muddati tugadi. Davom ettirish uchun «💎 Obuna olish» tugmasini bosing.",
+        "ℹ️ VIP obunangiz muddati tugadi. Davom ettirish uchun «👑 VIP olish» tugmasini bosing.",
         (), 800,
     ),
     # --- Bottom menu (reply keyboard) ---
-    TextDef("btn_miniapp", "menu", "Mini App tugmasi", "🚀 Zulayho App (Mini App)", (), 40, True),
-    TextDef("btn_smart", "menu", "Tezkor mashq tugmasi", "⚡ Tezkor Mashq (Smart Quiz)", (), 40, True),
+    TextDef("btn_miniapp", "menu", "Mini App tugmasi", "📱 Ilova", (), 40, True),
+    TextDef("btn_smart", "menu", "Tezkor mashq tugmasi", "⚡ Mashq", (), 40, True),
     TextDef("btn_ai", "menu", "AI Ustoz tugmasi", "🤖 AI Ustoz", (), 40, True),
-    TextDef("btn_academy", "menu", "Akademiya tugmasi", "🎓 Akademiya (CEFR & IELTS)", (), 40, True),
-    TextDef("btn_errors", "menu", "Xato Laboratoriyasi tugmasi", "🧠 Xato Laboratoriyasi", (), 40, True),
-    TextDef("btn_vocab", "menu", "Lug‘at tugmasi", "🎙 Talaffuz & SRS Lug'at", (), 40, True),
-    TextDef("btn_profile", "menu", "Profil tugmasi", "📈 Profil & Radar", (), 40, True),
-    TextDef("btn_subscribe", "menu", "Obuna olish tugmasi", "💎 Obuna olish", (), 40, True),
-    TextDef("menu_placeholder", "menu", "Yozish maydonidagi kulrang matn", "Zulayho Teaches English · bo'lim tanlang...", (), 64, True),
+    TextDef("btn_academy", "menu", "Akademiya tugmasi", "🎓 Darslar", (), 40, True),
+    TextDef("btn_errors", "menu", "Xato Laboratoriyasi tugmasi", "🧠 Xatolar", (), 40, True),
+    TextDef("btn_vocab", "menu", "Lug‘at tugmasi", "🎙 Lug'at", (), 40, True),
+    TextDef("btn_profile", "menu", "Profil tugmasi", "📊 Profil", (), 40, True),
+    TextDef("btn_subscribe", "menu", "Obuna olish tugmasi", "👑 VIP olish", (), 40, True),
+    TextDef("menu_placeholder", "menu", "Yozish maydonidagi kulrang matn", "Bo'lim tanlang...", (), 64, True),
     # --- Buttons under the /start message ---
-    TextDef("wbtn_miniapp", "start_buttons", "Mini App", "🚀 Zulayho Mini App (Interaktiv Studiya)", (), 60, True),
-    TextDef("wbtn_daily", "start_buttons", "Kunlik test", "🎯 Kunlik 10 savol Sprint", (), 60, True),
-    TextDef("wbtn_smart", "start_buttons", "Smart mashq", "⚡ Smart Adaptive Mashq (Kartochka)", (), 60, True),
-    TextDef("wbtn_diag", "start_buttons", "Diagnostika", "🧪 CEFR Diagnostika (20 savol)", (), 60, True),
-    TextDef("wbtn_academy", "start_buttons", "Akademiya", "🎓 Akademiya (6 bo'lim)", (), 60, True),
-    TextDef("wbtn_vocab", "start_buttons", "Lug‘at", "🎙 Talaffuz & SRS Lug'at", (), 60, True),
-    TextDef("wbtn_idioms", "start_buttons", "Idiomlar", "💬 Idiomlar & Phrasals", (), 60, True),
-    TextDef("wbtn_subscribe", "start_buttons", "Obuna olish", "💎 Premium obuna olish", (), 60, True),
+    TextDef("wbtn_miniapp", "start_buttons", "Mini App", "📱 Ilovani ochish", (), 60, True),
+    TextDef("wbtn_daily", "start_buttons", "Kunlik test", "🎯 Kunlik test", (), 60, True),
+    TextDef("wbtn_smart", "start_buttons", "Smart mashq", "⚡ Mashq", (), 60, True),
+    TextDef("wbtn_diag", "start_buttons", "Diagnostika", "🧪 Daraja testi", (), 60, True),
+    TextDef("wbtn_academy", "start_buttons", "Akademiya", "🎓 Darslar", (), 60, True),
+    TextDef("wbtn_vocab", "start_buttons", "Lug‘at", "🎙 Lug'at", (), 60, True),
+    TextDef("wbtn_idioms", "start_buttons", "Idiomlar", "💬 Idiomlar", (), 60, True),
+    TextDef("wbtn_subscribe", "start_buttons", "Obuna olish", "👑 VIP olish", (), 60, True),
 ]
 
 DEFS: dict[str, TextDef] = {d.key: d for d in _DEFS}
@@ -279,6 +277,10 @@ def label(key: str) -> str:
 
 VIP_PREFIX = "👑 "
 
+# Older labels, so keyboards already sent to users keep working.
+LEGACY_LABELS: dict[str, tuple[str, ...]] = {'btn_miniapp': ('🚀 Zulayho App (Mini App)',), 'btn_smart': ('⚡ Tezkor Mashq (Smart Quiz)',), 'btn_ai': ('🤖 AI Ustoz',), 'btn_academy': ('🎓 Akademiya (CEFR & IELTS)',), 'btn_errors': ('🧠 Xato Laboratoriyasi',), 'btn_vocab': ("🎙 Talaffuz & SRS Lug'at",), 'btn_profile': ('📈 Profil & Radar',), 'btn_subscribe': ('💎 Obuna olish',)}
+LEGACY_LABELS["btn_subscribe"] += ("VIP obunam faol",)
+
 
 class MenuButton(BaseFilter):
     """Matches a bottom-menu button by its current label or its default label
@@ -291,7 +293,7 @@ class MenuButton(BaseFilter):
         text = message.text or ""
         if text.startswith(VIP_PREFIX):  # VIP subscribers get a crowned menu
             text = text[len(VIP_PREFIX):]
-        return bool(text) and text in (get(self.key), DEFS[self.key].default)
+        return bool(text) and text in (get(self.key), DEFS[self.key].default, *LEGACY_LABELS.get(self.key, ()))
 
 
 def admin_listing() -> list[dict[str, object]]:

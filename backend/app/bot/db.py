@@ -23,6 +23,13 @@ def init_bot_tables() -> None:
     with db_session() as conn:
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS tg_category_access (
+                tg_id INTEGER NOT NULL,
+                category_id INTEGER NOT NULL,
+                granted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (tg_id, category_id)
+            );
+
             CREATE TABLE IF NOT EXISTS tg_tts_usage (
                 tg_id INTEGER NOT NULL,
                 day TEXT NOT NULL,
@@ -253,7 +260,33 @@ def get_access(user_or_id: dict[str, Any] | int) -> dict[str, Any]:
         "trial_ends_at": trial_end.astimezone(TASHKENT_TZ).strftime("%d.%m.%Y %H:%M"),
         "full_access": premium or trial_active,
         "leaderboard_limit": 50 if premium else 5,
+        "categories": sorted(user_categories(tg_id)) if tg_id else [],
     }
+
+
+def user_categories(tg_id: int) -> set[int]:
+    """Sections bought one by one (the 49 000 so'm option)."""
+    with db_session() as conn:
+        rows = conn.execute("SELECT category_id FROM tg_category_access WHERE tg_id = ?", (tg_id,)).fetchall()
+        return {int(r[0]) for r in rows}
+
+
+def set_category_access(tg_id: int, category_id: int, unlocked: bool) -> bool:
+    with db_session() as conn:
+        if not conn.execute("SELECT 1 FROM tg_users WHERE tg_id = ?", (tg_id,)).fetchone():
+            return False
+        if unlocked:
+            conn.execute(
+                "INSERT OR IGNORE INTO tg_category_access (tg_id, category_id) VALUES (?, ?)", (tg_id, category_id)
+            )
+        else:
+            conn.execute("DELETE FROM tg_category_access WHERE tg_id = ? AND category_id = ?", (tg_id, category_id))
+        return True
+
+
+def can_open_category(tg_id: int, category_id: int) -> bool:
+    acc = get_access(tg_id)
+    return bool(acc["full_access"]) or int(category_id) in set(acc["categories"])
 
 
 def ai_daily_limit() -> int:

@@ -97,20 +97,22 @@ def test_ai_is_closed_after_trial_with_subscribe_button() -> None:
     asyncio.run(handlers.cmd_ai(msg, st))
     text, kb = msg.sent[-1]
     assert "sinov" in text.lower()
-    assert kb.inline_keyboard[0][0].url == "https://t.me/Active_Copywriter"
+    assert kb.inline_keyboard[-1][0].callback_data == "vip:prices"
     assert st.state is None
 
 
 def test_subscribe_button_and_menu() -> None:
     labels = [b.text for row in keyboards.main_reply_keyboard().keyboard for b in row]
-    assert "💎 Obuna olish" in labels
+    assert "👑 VIP olish" in labels and len(labels) <= 8
     _user(610030, 1)
-    msg, st = FakeMessage(610030, "💎 Obuna olish"), FakeState()
+    msg, st = FakeMessage(610030, "💎 Obuna olish"), FakeState()  # old label still works
     asyncio.run(handlers.msg_subscribe(msg, st))
     text, kb = msg.sent[-1]
     assert "Bepul sinov" in text and "kun qoldi" in text
-    btn = kb.inline_keyboard[0][0]
-    assert btn.url == "https://t.me/Active_Copywriter" and btn.style == "success"
+    assert "49 000" in text and "199 000" in text
+    one, full, talk = (row[0] for row in kb.inline_keyboard)
+    assert one.url.startswith("https://t.me/Active_Copywriter?text=") and "610030" in one.url
+    assert "199" in full.text and talk.url.startswith("https://t.me/Active_Copywriter")
 
 
 def _init_data(tg_id: int) -> str:

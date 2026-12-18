@@ -32,10 +32,32 @@ def ai_tutor_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def subscribe_keyboard(url: str) -> InlineKeyboardMarkup:
-    """Opens the subscription contact directly (t.me link)."""
+def subscribe_keyboard(url: str | None = None) -> InlineKeyboardMarkup:
+    """«VIP olish»: opens the price message (prices + write to the admin)."""
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text=texts.label("wbtn_subscribe"), url=url, style="success")]]
+        inline_keyboard=[[InlineKeyboardButton(text=texts.label("wbtn_subscribe"), callback_data="vip:prices", style="success")]]
+    )
+
+
+def _admin_chat_link(url: str, message: str) -> str:
+    from urllib.parse import quote
+
+    if url.startswith("https://t.me/") and "?" not in url:
+        return f"{url}?text={quote(message)}"
+    return url
+
+
+def vip_prices_keyboard(url: str, tg_id: int, price_one: str, price_all: str) -> InlineKeyboardMarkup:
+    """Each option opens a chat with the admin, with the request already typed (incl. the ID)."""
+    one = _admin_chat_link(url, f"Salom! VIP olmoqchiman: 1 ta bo'lim ({price_one} so'm). ID: {tg_id}. Qaysi bo'lim: ")
+    full = _admin_chat_link(url, f"Salom! VIP olmoqchiman: hamma bo'limlar ({price_all} so'm). ID: {tg_id}")
+    talk = _admin_chat_link(url, f"Salom! VIP bo'yicha savolim bor. ID: {tg_id}")
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=f"📘 1 bo'lim — {price_one} so'm", url=one, style="primary")],
+            [InlineKeyboardButton(text=f"📚 Hammasi — {price_all} so'm", url=full, style="success")],
+            [InlineKeyboardButton(text="💬 Adminga yozish", url=talk)],
+        ]
     )
 
 
@@ -52,41 +74,31 @@ def vip_keyboard(miniapp_url: str | None = None) -> InlineKeyboardMarkup:
 
 
 def main_reply_keyboard(miniapp_url: str | None = None, vip: bool = False) -> ReplyKeyboardMarkup:
-    """Bottom menu. Labels are editable in the Admin Studio (texts.btn_*).
-
-    Pro (VIP) subscribers get their own look: crowned labels and coloured buttons.
-    """
-
-    def btn(key: str, style: str | None = None, vip_style: str | None = None) -> KeyboardButton:
-        text = texts.label(key)
-        st = style
-        if vip:
-            text = texts.VIP_PREFIX + text
-            st = vip_style
-        return KeyboardButton(text=text, style=st) if st else KeyboardButton(text=text)
-
-    rows: list[list[KeyboardButton]] = []
+    """Bottom menu: short buttons, two per row, in a fixed order.
+    Colours: blue = main tools (Ilova, AI Ustoz), green = VIP olish.
+    Labels are editable in the Admin Studio (texts.btn_*)."""
+    order: list[tuple[str, str | None]] = []
     if miniapp_url and miniapp_url.lower().startswith("https://"):
-        # A reply-keyboard web_app button opens the Mini App WITHOUT the user's
-        # Telegram identity (initData is empty), so the app showed "Mehmon
-        # O'quvchi". This is a plain text button; the bot answers it with an
-        # inline web_app button, which does pass the user's identity.
-        rows.append([btn("btn_miniapp", "primary", "success")])
-    rows.extend([
-        [btn("btn_smart", None, "primary"), btn("btn_ai", "primary", "success")],
-        [btn("btn_academy", None, "primary"), btn("btn_errors", None, "primary")],
-        [btn("btn_vocab", None, "primary"), btn("btn_profile", None, "primary")],
-    ])
-    if vip:
-        rows.append([KeyboardButton(text=texts.VIP_PREFIX + "VIP obunam faol", style="success")])
-    else:
-        rows.append([btn("btn_subscribe", "success")])
-    placeholder = texts.label("menu_placeholder")
+        order.append(("btn_miniapp", "primary"))
+    order += [
+        ("btn_ai", "primary"),
+        ("btn_academy", None),
+        ("btn_smart", None),
+        ("btn_errors", None),
+        ("btn_vocab", None),
+        ("btn_profile", None),
+        ("btn_subscribe", "success"),
+    ]
+    buttons = [
+        KeyboardButton(text=texts.label(k), style=st) if st else KeyboardButton(text=texts.label(k))
+        for k, st in order
+    ]
+    rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
     return ReplyKeyboardMarkup(
         keyboard=rows,
         resize_keyboard=True,
         one_time_keyboard=False,
-        input_field_placeholder=(("👑 VIP · " + placeholder) if vip else placeholder)[:64],
+        input_field_placeholder=texts.label("menu_placeholder"),
     )
 
 
@@ -101,8 +113,10 @@ def welcome_inline_keyboard(miniapp_url: str | None = None, subscribe_url: str |
             )
         ])
     rows.extend([
-        [InlineKeyboardButton(text=texts.label("wbtn_daily"), callback_data="card:daily10:0:0", style="success")],
-        [InlineKeyboardButton(text=texts.label("wbtn_smart"), callback_data="card:smart:0:0")],
+        [
+            InlineKeyboardButton(text=texts.label("wbtn_daily"), callback_data="card:daily10:0:0"),
+            InlineKeyboardButton(text=texts.label("wbtn_smart"), callback_data="card:smart:0:0"),
+        ],
         [
             InlineKeyboardButton(text=texts.label("wbtn_diag"), callback_data="card:diag20:0:0"),
             InlineKeyboardButton(text=texts.label("wbtn_academy"), callback_data="menu:cats"),
@@ -113,7 +127,7 @@ def welcome_inline_keyboard(miniapp_url: str | None = None, subscribe_url: str |
         ],
     ])
     if subscribe_url:
-        rows.append([InlineKeyboardButton(text=texts.label("wbtn_subscribe"), url=subscribe_url, style="success")])
+        rows.append([InlineKeyboardButton(text=texts.label("wbtn_subscribe"), callback_data="vip:prices", style="success")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

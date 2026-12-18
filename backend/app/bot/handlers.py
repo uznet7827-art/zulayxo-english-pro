@@ -16,6 +16,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    InlineKeyboardButton,
     InlineKeyboardMarkup,
     BotCommand,
     BufferedInputFile,
@@ -117,9 +118,11 @@ def _welcome_text(user: dict[str, Any]) -> str:
 def _access_status(access: dict[str, Any]) -> str:
     if access["premium"]:
         return "💎 Premium obuna faol"
+    owned = [c["title"] for cid in access.get("categories", []) if (c := db.get_bot_category(cid))]
+    extra = f"\n📘 Ochiq bo‘limlar: {', '.join(owned)}" if owned else ""
     if access["trial_active"]:
-        return f"⏳ Bepul sinov: {access['trial_days_left']} kun qoldi ({access['trial_ends_at']} gacha)"
-    return "🔒 Bepul sinov tugagan, obuna yo‘q"
+        return f"⏳ Bepul sinov: {access['trial_days_left']} kun qoldi ({access['trial_ends_at']} gacha){extra}"
+    return ("🔒 Bepul sinov tugagan" + extra) if owned else "🔒 Bepul sinov tugagan, obuna yo‘q"
 
 
 def _with_subscribe_row(kb: InlineKeyboardMarkup | None) -> InlineKeyboardMarkup:
@@ -501,25 +504,37 @@ async def cmd_stop(message: Message) -> None:
         await message.answer("Hozir ishlayotgan poll yo‘q.")
 
 
-@router.message(Command("obuna"))
+async def _send_vip_prices(target: Message, user: dict[str, Any]) -> None:
+    settings = get_bot_settings()
+    access = db.get_access(user)
+    await target.answer(
+        texts.html_text(
+            "subscribe_info",
+            status=_access_status(access),
+            price_one=settings.price_one,
+            price_all=settings.price_all,
+        ),
+        parse_mode="HTML",
+        reply_markup=keyboards.vip_prices_keyboard(
+            settings.subscribe_url, int(user["tg_id"]), settings.price_one, settings.price_all
+        ),
+    )
+
+
+@router.message(Command("obuna", "vip_olish"))
 @router.message(texts.MenuButton("btn_subscribe"))
-@router.message(F.text == texts.VIP_PREFIX + "VIP obunam faol")
 async def msg_subscribe(message: Message, state: FSMContext) -> None:
     await state.clear()
     user, _ = await _ensure_user(message)
-    access = db.get_access(user)
-    if access["premium"]:
-        await message.answer(
-            texts.html_text("vip_status"),
-            parse_mode="HTML",
-            reply_markup=keyboards.vip_keyboard(_miniapp_url()),
-        )
-        return
-    await message.answer(
-        texts.html_text("subscribe_info", status=_access_status(access)),
-        parse_mode="HTML",
-        reply_markup=keyboards.subscribe_keyboard(get_bot_settings().subscribe_url),
-    )
+    await _send_vip_prices(message, user)
+
+
+@router.callback_query(F.data == "vip:prices")
+async def cb_vip_prices(cb: CallbackQuery) -> None:
+    user, _ = await _ensure_user(cb)
+    await _safe_answer(cb)
+    if cb.message:
+        await _send_vip_prices(cb.message, user)
 
 
 @router.message(Command("cancel"))
@@ -1027,13 +1042,13 @@ async def cb_category_units(cb: CallbackQuery) -> None:
         f"<b>{html.escape(cat['title'])}</b>\n<i>{html.escape(cat['description'])}</i>\n\nUnitni tanlang:",
         keyboards.units_keyboard(
             units,
-            has_full_access=db.get_access(user)["full_access"],
+            has_full_access=db.can_open_category(user["tg_id"], cat_id),
         ),
     )
 
 
 def _can_access_unit(user: dict[str, Any], unit: dict[str, Any], tg_id: int) -> bool:
-    return bool(unit.get("is_free", 1)) or db.get_access(user)["full_access"]
+    return bool(unit.get("is_free", 1)) or db.can_open_category(tg_id, int(unit["category_id"]))
 
 
 @router.callback_query(F.data.startswith("bunit:"))
@@ -1573,20 +1588,21 @@ async def on_poll_answer(poll_answer: PollAnswer) -> None:
 
 
 BOT_COMMANDS = [
-    BotCommand(command="start", description="Zulayho Teaches English menyusi"),
-    BotCommand(command="smart", description="Smart Adaptive mashq"),
-    BotCommand(command="test20", description="CEFR Diagnostika (20 savol)"),
-    BotCommand(command="modules", description="Akademiya (6 yo'nalish)"),
-    BotCommand(command="errors", description="Xato Laboratoriyasi"),
-    BotCommand(command="vocab", description="Talaffuz & SRS Lug'at"),
-    BotCommand(command="word", description="Istalgan so'z audio + IPA"),
-    BotCommand(command="idioms", description="Idiomlar, Phrasals & Nuances"),
-    BotCommand(command="pdf", description="PDF Kutubxona"),
-    BotCommand(command="myquiz", description="Word/PDF/AI quiz yaratish"),
-    BotCommand(command="ai", description="AI Ustoz — savol-javob"),
-    BotCommand(command="status", description="Profil & CEFR Radari"),
-    BotCommand(command="obuna", description="Premium obuna olish"),
-    BotCommand(command="stop", description="Ishlayotgan poll'ni to'xtatish"),
+    BotCommand(command="start", description="Menyu"),
+    BotCommand(command="smart", description="Mashq"),
+    BotCommand(command="daily", description="Kunlik test"),
+    BotCommand(command="test20", description="Daraja testi"),
+    BotCommand(command="modules", description="Darslar"),
+    BotCommand(command="errors", description="Xatolar"),
+    BotCommand(command="vocab", description="Lug'at"),
+    BotCommand(command="word", description="So'z talaffuzi"),
+    BotCommand(command="idioms", description="Idiomlar"),
+    BotCommand(command="pdf", description="PDF kitoblar"),
+    BotCommand(command="myquiz", description="O'z testingiz"),
+    BotCommand(command="ai", description="AI Ustoz"),
+    BotCommand(command="status", description="Profil"),
+    BotCommand(command="obuna", description="VIP olish"),
+    BotCommand(command="stop", description="Pollni to'xtatish"),
     BotCommand(command="help", description="Yordam"),
 ]
 
@@ -1679,12 +1695,6 @@ async def apply_vip_chat_look(bot: Any, tg_id: int, vip: bool) -> None:
             )
         else:
             await bot.set_chat_menu_button(chat_id=tg_id, menu_button=MenuButtonDefault())
-    with suppress(Exception):
-        await bot.send_message(
-            tg_id,
-            "👑 Menyungiz VIP ko‘rinishga o‘tdi." if vip else "Menyu oddiy ko‘rinishga qaytdi.",
-            reply_markup=keyboards.main_reply_keyboard(miniapp_url=url, vip=vip),
-        )
 
 
 def _miniapp_url() -> str | None:
@@ -1705,6 +1715,61 @@ async def notify_vip_change(bot: Any, tg_id: int, unlocked: bool) -> None:
             await bot.send_message(
                 tg_id, texts.html_text("vip_removed"), parse_mode="HTML",
                 reply_markup=keyboards.subscribe_keyboard(get_bot_settings().subscribe_url),
+            )
+
+
+def _section_grant_keyboard(tg_id: int) -> InlineKeyboardMarkup:
+    owned = db.user_categories(tg_id)
+    rows = [
+        [InlineKeyboardButton(
+            text=("✅ " if c["id"] in owned else "▫️ ") + c["title"],
+            callback_data=f"gcat:{tg_id}:{c['id']}",
+        )]
+        for c in db.list_bot_categories()
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.message(Command("bolim"))
+async def cmd_grant_section(message: Message) -> None:
+    """Admin: open one section (the 49 000 so'm option) for a student."""
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        await message.answer("Foydalanish: <code>/bolim 123456789</code>", parse_mode="HTML")
+        return
+    target = int(parts[1].strip())
+    if not db.get_tg_user(target):
+        await message.answer("❌ Bunday foydalanuvchi topilmadi. U avval botga /start bosgan bo‘lishi kerak.")
+        return
+    await message.answer(
+        f"<code>{target}</code> uchun qaysi bo‘limni ochay? (✅ — ochiq, bosib yoqing/o‘chiring)",
+        parse_mode="HTML",
+        reply_markup=_section_grant_keyboard(target),
+    )
+
+
+@router.callback_query(F.data.startswith("gcat:"))
+async def cb_grant_section(cb: CallbackQuery) -> None:
+    if not cb.from_user or not db.is_admin(cb.from_user.id):
+        await _safe_answer(cb, "Faqat admin uchun", show_alert=True)
+        return
+    _, tg_s, cat_s = (cb.data or "").split(":")
+    target, cat_id = int(tg_s), int(cat_s)
+    turn_on = cat_id not in db.user_categories(target)
+    db.set_category_access(target, cat_id, turn_on)
+    cat = db.get_bot_category(cat_id) or {"title": "?"}
+    await _safe_answer(cb, ("✅ Ochildi: " if turn_on else "🚫 Yopildi: ") + cat["title"])
+    with suppress(Exception):
+        await cb.message.edit_reply_markup(reply_markup=_section_grant_keyboard(target))
+    if turn_on:
+        with suppress(Exception):
+            await cb.bot.send_message(
+                target,
+                f"🎉 <b>{html.escape(cat['title'])}</b> bo‘limi sizga ochildi! "
+                "🎓 Darslar tugmasini bosib boshlang.",
+                parse_mode="HTML",
             )
 
 

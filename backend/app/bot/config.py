@@ -25,6 +25,8 @@ class BotSettings:
     vip_handle: str
     subscribe_url: str
     trial_days: int
+    price_one: str = "49 000"
+    price_all: str = "199 000"
 
     @property
     def is_https_web(self) -> bool:
@@ -65,4 +67,6 @@ def get_bot_settings() -> BotSettings:
         vip_handle=os.environ.get("VIP_HANDLE", "@Xoldarxojayev").strip(),
         subscribe_url=os.environ.get("SUBSCRIBE_URL", "https://t.me/Active_Copywriter").strip(),
         trial_days=max(0, int(os.environ.get("TRIAL_DAYS", "3") or 3)),
+        price_one=os.environ.get("PRICE_ONE_SECTION", "49 000").strip() or "49 000",
+        price_all=os.environ.get("PRICE_ALL_SECTIONS", "199 000").strip() or "199 000",
     )

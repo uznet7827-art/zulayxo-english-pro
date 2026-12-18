@@ -99,3 +99,18 @@ def count_free_questions(conn) -> int:
     return conn.execute(
         "SELECT COUNT(*) FROM bot_questions q JOIN bot_units u ON u.id = q.unit_id WHERE u.is_free = 1"
     ).fetchone()[0]
+
+
+MENU_V2_KEY = "pack:menu_v2"
+
+
+def reset_menu_labels(conn) -> None:
+    """Once: drop old admin overrides of the menu labels and the VIP text, so the
+    new short, tidy menu and the price message show for everyone."""
+    if conn.execute("SELECT 1 FROM bot_meta WHERE key = ?", (MENU_V2_KEY,)).fetchone():
+        return
+    conn.execute(
+        "DELETE FROM bot_meta WHERE key LIKE 'txt:btn_%' OR key LIKE 'txt:wbtn_%' "
+        "OR key IN ('txt:menu_placeholder', 'txt:subscribe_info')"
+    )
+    conn.execute("INSERT INTO bot_meta (key, val) VALUES (?, '1')", (MENU_V2_KEY,))

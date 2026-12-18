@@ -767,10 +767,11 @@ def seed_english_pro_data() -> None:
                             (unit_id, prompt, json.dumps(options, ensure_ascii=False), correct_index, explanation),
                         )
 
-        from .pro_pack import apply_free_tier, seed_pro_pack
+        from .pro_pack import apply_free_tier, reset_menu_labels, seed_pro_pack
 
         seed_pro_pack(conn)
         apply_free_tier(conn)
+        reset_menu_labels(conn)
 
         cards_cnt = conn.execute("SELECT COUNT(*) FROM english_cards").fetchone()[0]
         if cards_cnt == 0:

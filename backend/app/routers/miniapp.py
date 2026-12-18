@@ -32,6 +32,7 @@ from ..bot.db import (
     get_smart_adaptive_questions,
     get_topic_breakdown,
     get_user_rank_and_stats,
+    can_open_category,
     list_bot_categories,
     list_category_units,
     list_custom_quizzes,
@@ -179,9 +180,13 @@ def _serialize_profile(tg_id: int) -> dict[str, Any]:
 def miniapp_bootstrap(actor: dict[str, Any] = Depends(resolve_miniapp_actor)) -> dict[str, Any]:
     tg_id = actor["tg_id"]
     categories = []
+    owned = set(get_access(tg_id)["categories"])
     for cat in list_bot_categories():
         cat_item = dict(cat)
-        cat_item["units"] = list_category_units(cat["id"])
+        units = list_category_units(cat["id"])
+        if cat["id"] in owned:  # section bought separately: its lessons are open
+            units = [{**u, "is_free": 1} for u in units]
+        cat_item["units"] = units
         categories.append(cat_item)
 
     # Top 5 without a subscription, Top 50 with one.
@@ -259,7 +264,7 @@ def miniapp_get_quiz(
         title = f"{unit['category_title']} · {unit['title']}"
         rule_uz = unit.get("rule_uz") or ""
         is_free = int(unit.get("is_free", 1))
-        if is_free == 0 and not get_access(tg_id)["full_access"]:
+        if is_free == 0 and not can_open_category(tg_id, int(unit["category_id"])):
             locked = True
             questions = []
         else:

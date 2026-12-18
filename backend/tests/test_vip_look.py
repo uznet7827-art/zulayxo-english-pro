@@ -22,27 +22,21 @@ def test_notify_vip_change_sends_background_button_and_removal():
     bot = FakeBot()
     asyncio.run(notify_vip_change(bot, 42, True))
     asyncio.run(notify_vip_change(bot, 42, False))
-    assert "VIP" in bot.sent[1][1]
-    assert bot.sent[1][2].inline_keyboard[0][0].url == keyboards.VIP_WALLPAPER_URL
-    assert bot.sent[0][2].keyboard[0][0].text.startswith("👑")  # crowned bottom menu
-    assert bot.sent[3][2].inline_keyboard[0][0].url.startswith("https://t.me/")
+    assert "VIP" in bot.sent[0][1]
+    assert bot.sent[0][2].inline_keyboard[0][0].url == keyboards.VIP_WALLPAPER_URL
+    assert bot.sent[1][2].inline_keyboard[0][0].callback_data == "vip:prices"
     assert texts.html_text("vip_status")
 
 
-def test_vip_menu_is_crowned_and_still_routes():
+def test_old_menu_labels_still_route():
     from app.bot.texts import MenuButton
 
-    kb = keyboards.main_reply_keyboard("https://example.com/miniapp", vip=True)
-    labels = [b.text for row in kb.keyboard for b in row]
-    assert all(t.startswith("👑 ") for t in labels)
-    assert kb.keyboard[-1][0].text == "👑 VIP obunam faol"
-
     class Msg:
-        text = "👑 " + texts.label("btn_ai")
+        text = "👑 VIP obunam faol"
 
-    assert asyncio.run(MenuButton("btn_ai")(Msg()))
-    plain = keyboards.main_reply_keyboard("https://example.com/miniapp", vip=False)
-    assert not plain.keyboard[0][0].text.startswith("👑")
+    assert asyncio.run(MenuButton("btn_subscribe")(Msg()))
+    Msg.text = "🎓 Akademiya (CEFR & IELTS)"
+    assert asyncio.run(MenuButton("btn_academy")(Msg()))
 
 
 def test_vip_change_sets_menu_button():
