@@ -49,7 +49,7 @@ from ..bot.db import (
     upsert_tg_user,
     GUEST_TG_ID,
 )
-from ..bot.pdf_gen import generate_study_pdf
+from ..bot.pdf_gen import generate_study_pdf, generate_topic_certificate_pdf
 from ..bot.quiz_parser import parse_quiz_bytes, parse_quiz_from_text
 from ..bot.vocab_service import lookup_word_with_audio, synthesize_pronunciation_mp3
 
@@ -484,3 +484,28 @@ def miniapp_delete_custom_quiz(
     if not deleted:
         raise HTTPException(status_code=404, detail="Quiz topilmadi yoki o'chirib bo'lmadi.")
     return {"deleted": True, "custom_quizzes": list_custom_quizzes(tg_id)}
+
+
+@router.get("/certificate")
+def miniapp_download_certificate(
+    title: str = Query(default="English Practice"),
+    score: int = Query(default=0, ge=0),
+    total: int = Query(default=1, ge=1),
+    actor: dict[str, Any] = Depends(resolve_miniapp_actor),
+) -> FileResponse:
+    tg_id = actor["tg_id"]
+    user, _, _ = get_user_rank_and_stats(tg_id)
+    cefr, _, _ = estimate_cefr_and_ielts(
+        int((user or {}).get("correct_count") or 0),
+        int((user or {}).get("answered_count") or 0),
+    )
+    student_name = (user or {}).get("first_name") or actor.get("first_name") or "O'quvchi"
+    path = generate_topic_certificate_pdf(
+        student_name=student_name,
+        topic_title=title[:120],
+        score=score,
+        total=total,
+        tg_id=tg_id,
+        cefr_label=cefr,
+    )
+    return FileResponse(path, media_type="application/pdf", filename=path.name)

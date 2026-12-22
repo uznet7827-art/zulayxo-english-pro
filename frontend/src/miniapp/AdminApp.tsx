@@ -46,6 +46,7 @@ interface AdminUserRow {
   first_name: string;
   xp: number;
   vip_unlocked: number;
+  is_admin?: boolean;
   answered_count: number;
   correct_count: number;
 }
@@ -174,6 +175,10 @@ export const AdminApp: React.FC = () => {
   const [editCatDesc, setEditCatDesc] = useState("");
   const [newUnitCatId, setNewUnitCatId] = useState<number | null>(null);
   const [newUnitTitle, setNewUnitTitle] = useState("");
+  const [autoCatId, setAutoCatId] = useState<number | null>(null);
+  const [autoTrack, setAutoTrack] = useState<"grammar" | "vocabulary">("grammar");
+  const [autoText, setAutoText] = useState("");
+  const [autoIsFree, setAutoIsFree] = useState(0);
 
   // Lesson editor
   const [selectedUnit, setSelectedUnit] = useState<AdminUnit | null>(null);
@@ -362,7 +367,7 @@ export const AdminApp: React.FC = () => {
       () =>
         adminReq("/api/admin-app/units", {
           method: "POST",
-          body: JSON.stringify({ category_id: cat.id, unit_number: Math.min(99, nextNumber), title: newUnitTitle }),
+          body: JSON.stringify({ category_id: cat.id, unit_number: Math.min(999, nextNumber), title: newUnitTitle }),
         }),
       "Dars qo‘shildi",
       "Dars qo‘shilmadi"
@@ -371,6 +376,34 @@ export const AdminApp: React.FC = () => {
       setNewUnitTitle("");
       setNewUnitCatId(null);
       await load();
+    }
+  };
+
+  const handleAutoCreateTopics = async (cat: AdminCategory) => {
+    if (!autoText.trim()) return;
+    setBusy(true);
+    try {
+      const res = await adminReq<{ ok: boolean; created_units: number; created_questions: number; skipped: number }>(
+        "/api/admin-app/topics/auto-create",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            category_id: cat.id,
+            track: autoTrack,
+            topics_text: autoText,
+            is_free: autoIsFree,
+            questions_per_topic: 3,
+          }),
+        }
+      );
+      notify(`${res.created_units} ta mavzu + ${res.created_questions} ta test qo‘shildi!`, "success");
+      setAutoText("");
+      setAutoCatId(null);
+      await load();
+    } catch (err) {
+      fail(err, "Avtomatik mavzular qo‘shilmadi");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -778,16 +811,78 @@ export const AdminApp: React.FC = () => {
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewUnitCatId(cat.id);
-                    setNewUnitTitle("");
-                  }}
-                  className="w-full rounded-2xl border border-dashed border-slate-300 py-2 text-[11px] font-bold text-slate-500"
-                >
-                  + Dars qo‘shish
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewUnitCatId(cat.id);
+                      setNewUnitTitle("");
+                    }}
+                    className="rounded-2xl border border-dashed border-slate-300 py-2 text-[11px] font-bold text-slate-500"
+                  >
+                    + Dars qo‘shish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoCatId(autoCatId === cat.id ? null : cat.id);
+                      setAutoText("");
+                    }}
+                    className="rounded-2xl border border-dashed border-sky-400 bg-sky-50/70 py-2 text-[11px] font-bold text-sky-700"
+                  >
+                    ✨ Avto Mavzu + Qoida/Test
+                  </button>
+                </div>
+              )}
+
+              {autoCatId === cat.id && (
+                <div className="space-y-2 rounded-2xl border border-sky-300/70 bg-sky-50/60 p-3">
+                  <p className="text-[11px] font-extrabold text-sky-900">
+                    Mavzu nomlarini tashlang — qoida va test avtomatik qo‘shiladi:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <select
+                      value={autoTrack}
+                      onChange={(e) => setAutoTrack(e.target.value as "grammar" | "vocabulary")}
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                    >
+                      <option value="grammar">📘 Grammar</option>
+                      <option value="vocabulary">📚 Vocabulary</option>
+                    </select>
+                    <select
+                      value={autoIsFree}
+                      onChange={(e) => setAutoIsFree(Number(e.target.value))}
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                    >
+                      <option value={0}>🔒 Premium dars</option>
+                      <option value={1}>🆓 Bepul dars</option>
+                    </select>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={autoText}
+                    onChange={(e) => setAutoText(e.target.value)}
+                    placeholder={"1. Present Simple\n2. Past Continuous\n3. Travel and Holidays"}
+                    className={inputCls}
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={busy || autoText.trim().length < 2}
+                      onClick={() => void handleAutoCreateTopics(cat)}
+                      className="flex-1 rounded-xl bg-sky-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                    >
+                      ✨ Qoida + Test yaratish
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAutoCatId(null)}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600"
+                    >
+                      Yopish
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           </div>
@@ -1320,16 +1415,22 @@ export const AdminApp: React.FC = () => {
               ID: {u.tg_id} · {u.xp} XP
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleToggleVip(u)}
-            className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-bold ${
-              u.vip_unlocked ? "bg-amber-400 text-slate-950" : "bg-slate-200 text-slate-700"
-            }`}
-          >
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            {u.vip_unlocked ? "VIP Ochiq" : "VIP Ochish"}
-          </button>
+          {u.is_admin ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-violet-100 px-3 py-1.5 text-[11px] font-bold text-violet-700">
+              👑 Admin (avtomatik VIP)
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleToggleVip(u)}
+              className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-bold ${
+                u.vip_unlocked ? "bg-amber-400 text-slate-950" : "bg-slate-200 text-slate-700"
+              }`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {u.vip_unlocked ? "VIP Ochiq" : "VIP Ochish"}
+            </button>
+          )}
         </div>
       ))}
     </div>

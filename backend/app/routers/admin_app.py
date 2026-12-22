@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Reque
 from pydantic import BaseModel, Field
 
 from ..bot import texts
-from ..bot.ai_service import generate_quiz_from_plain_text_ai
+from ..bot.ai_service import generate_quiz_from_plain_text_ai, generate_topic_rule_and_quiz_ai
 from ..bot.config import get_bot_settings
 from ..bot.db import (
     db_session,
@@ -31,7 +31,7 @@ class CategoryCreate(BaseModel):
 
 class UnitCreate(BaseModel):
     category_id: int = Field(..., ge=1)
-    unit_number: int = Field(..., ge=1, le=99)
+    unit_number: int = Field(..., ge=1, le=999)
     title: str = Field(..., min_length=2, max_length=100)
     is_free: int = Field(default=1, ge=0, le=1)
     rule_uz: str = Field(default="", max_length=3000)
@@ -41,7 +41,15 @@ class UnitUpdate(BaseModel):
     title: str = Field(..., min_length=2, max_length=100)
     is_free: int = Field(default=1, ge=0, le=1)
     rule_uz: str = Field(default="", max_length=3000)
-    unit_number: int | None = Field(default=None, ge=1, le=99)
+    unit_number: int | None = Field(default=None, ge=1, le=999)
+
+
+class TopicsAutoCreate(BaseModel):
+    category_id: int = Field(..., ge=1)
+    track: str = Field(default="grammar", pattern="^(grammar|vocabulary)$")
+    topics_text: str = Field(..., min_length=2, max_length=15000)
+    is_free: int = Field(default=0, ge=0, le=1)
+    questions_per_topic: int = Field(default=3, ge=1, le=10)
 
 
 class QuestionCreate(BaseModel):
@@ -160,6 +168,10 @@ def admin_app_overview(_: dict[str, Any] = Depends(resolve_admin_actor)) -> dict
                 "SELECT tg_id, username, first_name, xp, vip_unlocked, answered_count, correct_count FROM tg_users ORDER BY vip_unlocked DESC, xp DESC LIMIT 200"
             ).fetchall()
         ]
+    admin_ids = set(get_bot_settings().admin_chat_ids)
+    for u in users:
+        u["is_admin"] = int(u["tg_id"]) in admin_ids  # admins get everything without a subscription
+    users.sort(key=lambda u: (not u["is_admin"], not u["vip_unlocked"], -int(u["xp"] or 0)))
     return {
         "stats": get_admin_overview(),
         "categories": categories,
@@ -193,6 +205,91 @@ def admin_create_unit(
             (payload.category_id, payload.unit_number, payload.title.strip(), payload.is_free, payload.rule_uz.strip()),
         )
         return {"id": cur.lastrowid, "ok": True}
+
+
+@router.post("/topics/auto-create")
+async def admin_auto_create_topics(
+    payload: TopicsAutoCreate,
+    _: dict[str, Any] = Depends(resolve_admin_actor),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        cat = conn.execute("SELECT id, title FROM bot_categories WHERE id = ?", (payload.category_id,)).fetchone()
+        if not cat:
+            raise HTTPException(status_code=404, detail="Bo'lim topilmadi.")
+        existing_rows = conn.execute(
+            "SELECT unit_number, title FROM bot_units WHERE category_id = ?",
+            (payload.category_id,),
+        ).fetchall()
+        existing_titles = {str(r["title"]).strip().lower() for r in existing_rows}
+        existing_nums = {int(r["unit_number"]) for r in existing_rows}
+
+    raw_lines = [ln.strip() for ln in payload.topics_text.replace("\r", "").split("\n") if ln.strip()]
+    if not raw_lines:
+        raise HTTPException(status_code=400, detail="Kamida bitta mavzu nomini kiriting.")
+
+    prefix_icon = "📘" if payload.track == "grammar" else "📚"
+    tag_letter = "G" if payload.track == "grammar" else "V"
+    base_offset = 100 if payload.track == "grammar" else 200
+
+    created_units = 0
+    created_questions = 0
+    skipped = 0
+    sources: dict[str, int] = {}
+
+    for idx, line in enumerate(raw_lines[:60], start=1):
+        num_match = re.match(r"^(\d+)[\.\)\-:\s]+(.+)$", line)
+        num_val = int(num_match.group(1)) if num_match else idx
+        raw_name = num_match.group(2).strip() if num_match else line
+
+        generated = await generate_topic_rule_and_quiz_ai(
+            raw_name,
+            level_hint=str(cat["title"]),
+            track=payload.track,
+            count=payload.questions_per_topic,
+        )
+        final_title = generated["title"]
+        if not re.match(r"^(?:📘|📚|G\d+|V\d+|Unit\s*\d+)", final_title):
+            final_title = f"{prefix_icon} {tag_letter}{num_val} · {final_title}"
+
+        if final_title.lower() in existing_titles:
+            skipped += 1
+            continue
+
+        unit_num = base_offset + num_val
+        while unit_num in existing_nums:
+            unit_num += 1
+        existing_nums.add(unit_num)
+        existing_titles.add(final_title.lower())
+
+        with db_session() as conn:
+            unit_id = conn.execute(
+                "INSERT INTO bot_units (category_id, unit_number, title, is_free, rule_uz) VALUES (?, ?, ?, ?, ?)",
+                (payload.category_id, unit_num, final_title[:98], payload.is_free, generated["rule_uz"]),
+            ).lastrowid
+            for q in generated["questions"]:
+                conn.execute(
+                    "INSERT INTO bot_questions (unit_id, prompt, options_json, correct_index, explanation) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        unit_id,
+                        q["prompt"][:295],
+                        json.dumps(q["options"][:4], ensure_ascii=False),
+                        int(q["correct_index"]),
+                        q.get("explanation", "")[:240],
+                    ),
+                )
+                created_questions += 1
+
+        src = str(generated.get("source") or "template")
+        sources[src] = sources.get(src, 0) + 1
+        created_units += 1
+
+    return {
+        "ok": True,
+        "created_units": created_units,
+        "created_questions": created_questions,
+        "skipped": skipped,
+        "sources": sources,
+    }
 
 
 @router.put("/units/{unit_id}")

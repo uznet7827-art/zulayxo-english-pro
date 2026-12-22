@@ -768,9 +768,11 @@ def seed_english_pro_data() -> None:
                         )
 
         from .pro_pack import apply_free_tier, reset_menu_labels, seed_pro_pack
+        from .zulayho_topics_pack import seed_zulayho_topics_pack
 
         seed_pro_pack(conn)
         apply_free_tier(conn)
+        seed_zulayho_topics_pack(conn)
         reset_menu_labels(conn)
 
         cards_cnt = conn.execute("SELECT COUNT(*) FROM english_cards").fetchone()[0]

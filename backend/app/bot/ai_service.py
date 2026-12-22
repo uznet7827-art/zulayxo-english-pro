@@ -219,3 +219,84 @@ async def ask_english_tutor(question: str, history: list[dict[str, str]] | None 
 async def ask_english_ai(question: str) -> str:
     """One-off answer (kept for /ai with text and older callers)."""
     return (await ask_english_tutor(question)).html
+
+
+async def generate_topic_rule_and_quiz_ai(
+    topic_title: str,
+    level_hint: str = "",
+    track: str = "grammar",
+    count: int = 3,
+) -> dict[str, Any]:
+    """Generate an Uzbek lesson rule (`rule_uz`) and multiple-choice questions for a topic title."""
+    import json
+    from .pro_pack import build_question
+    from .zulayho_topics_pack import find_curated_topic_content
+
+    clean_title = re.sub(r"^\d+[\.\)\-:\s]+", "", (topic_title or "").strip()).strip()
+    if not clean_title:
+        return {"title": "New Topic", "rule_uz": "", "questions": [], "source": "empty"}
+
+    curated = find_curated_topic_content(clean_title)
+    if curated:
+        built = []
+        for raw_q in curated["questions"][:count]:
+            prompt, options, correct_index, explanation = build_question(raw_q)
+            built.append({
+                "prompt": prompt,
+                "options": options,
+                "correct_index": correct_index,
+                "explanation": explanation,
+            })
+        return {
+            "title": curated["title"],
+            "rule_uz": curated["rule_uz"],
+            "questions": built,
+            "source": "curated",
+        }
+
+    if gemini_key():
+        prompt = (
+            f"Create an English {track} mini-lesson and {count} multiple-choice quiz questions for Uzbek learners.\n"
+            f"Topic: {clean_title}\n"
+            f"Level hint: {level_hint or 'General English'}\n\n"
+            "Return ONLY valid JSON with keys:\n"
+            '{"rule_uz": "Clear rule explanation in Uzbek (Latin script) with 1-2 English examples", '
+            '"questions": [{"prompt": "...", "options": ["A", "B", "C", "D"], "correct_index": 0, "explanation": "Short Uzbek reason"}]}\n'
+            "Rules: each prompt <= 240 chars, 4 distinct options each <= 80 chars, no markdown."
+        )
+        try:
+            raw = await gemini_generate(
+                [{"role": "user", "parts": [{"text": prompt}]}],
+                max_tokens=1600,
+                temperature=0.3,
+            )
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.I)
+            parsed = json.loads(cleaned)
+            rule_uz = str(parsed.get("rule_uz") or "").strip()
+            valid_qs: list[dict[str, Any]] = []
+            for q in (parsed.get("questions") or [])[:count]:
+                opts = [str(o).strip()[:95] for o in (q.get("options") or []) if str(o).strip()]
+                cidx = int(q.get("correct_index", 0))
+                if len(opts) == 4 and 0 <= cidx < 4 and str(q.get("prompt") or "").strip():
+                    valid_qs.append({
+                        "prompt": str(q["prompt"]).strip()[:290],
+                        "options": opts,
+                        "correct_index": cidx,
+                        "explanation": str(q.get("explanation") or "").strip()[:240],
+                    })
+            if rule_uz or valid_qs:
+                return {
+                    "title": clean_title[:95],
+                    "rule_uz": rule_uz or f"Mavzu: {clean_title}. AI Ustoz bilan qoidani mustahkamlang.",
+                    "questions": valid_qs,
+                    "source": "ai",
+                }
+        except (AiError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Auto topic generation fallback for %r: %s", clean_title, exc)
+
+    return {
+        "title": clean_title[:95],
+        "rule_uz": f"Qoida ({clean_title}): Ushbu mavzu bo'yicha asosiy qoida va misollar tayyorlanmoqda. Botda `/ai {clean_title}` deb batafsil tushuntirish olishingiz mumkin.",
+        "questions": [],
+        "source": "template",
+    }

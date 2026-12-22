@@ -230,6 +230,18 @@ export async function fetchPronunciation(text: string): Promise<Blob> {
   return res.blob();
 }
 
+export async function downloadCertificate(title: string, score: number, total: number): Promise<Blob> {
+  const headers = new Headers({ "ngrok-skip-browser-warning": "1" });
+  const initData = getTelegramInitData();
+  if (initData) headers.set("X-Telegram-Init-Data", initData);
+  const qs = `title=${encodeURIComponent(title)}&score=${encodeURIComponent(String(score))}&total=${encodeURIComponent(String(total))}`;
+  const res = await fetch(`/api/miniapp/certificate?${qs}`, { headers });
+  if (!res.ok) {
+    throw new Error(`Sertifikat yuklanmadi (${res.status})`);
+  }
+  return res.blob();
+}
+
 export function triggerHaptic(type: "light" | "medium" | "success" | "error") {
   const hf = window.Telegram?.WebApp?.HapticFeedback;
   if (!hf) return;

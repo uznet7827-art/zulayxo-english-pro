@@ -48,15 +48,15 @@ def _admin_chat_link(url: str, message: str) -> str:
 
 
 def vip_prices_keyboard(url: str, tg_id: int, price_one: str, price_all: str) -> InlineKeyboardMarkup:
-    """Each option opens a chat with the admin, with the request already typed (incl. the ID)."""
+    """Each option opens a chat with Zulayho / admin, with the request already typed."""
     one = _admin_chat_link(url, f"Salom! VIP olmoqchiman: 1 ta bo'lim ({price_one} so'm). ID: {tg_id}. Qaysi bo'lim: ")
     full = _admin_chat_link(url, f"Salom! VIP olmoqchiman: hamma bo'limlar ({price_all} so'm). ID: {tg_id}")
-    talk = _admin_chat_link(url, f"Salom! VIP bo'yicha savolim bor. ID: {tg_id}")
+    talk = _admin_chat_link(url, f"Salom! VIP obuna bo'yicha savolim bor. ID: {tg_id}")
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=f"📘 1 bo'lim — {price_one} so'm", url=one, style="primary")],
             [InlineKeyboardButton(text=f"📚 Hammasi — {price_all} so'm", url=full, style="success")],
-            [InlineKeyboardButton(text="💬 Adminga yozish", url=talk)],
+            [InlineKeyboardButton(text="💬 Ustozga yozish", url=talk)],
         ]
     )
 
@@ -74,7 +74,7 @@ def vip_keyboard(miniapp_url: str | None = None) -> InlineKeyboardMarkup:
 
 
 def main_reply_keyboard(miniapp_url: str | None = None, vip: bool = False) -> ReplyKeyboardMarkup:
-    """Bottom menu: short buttons, two per row, in a fixed order.
+    """Bottom menu: streamlined 6-button layout (3 rows x 2), two per row.
     Colours: blue = main tools (Ilova, AI Ustoz), green = VIP olish.
     Labels are editable in the Admin Studio (texts.btn_*)."""
     order: list[tuple[str, str | None]] = []
@@ -84,8 +84,6 @@ def main_reply_keyboard(miniapp_url: str | None = None, vip: bool = False) -> Re
         ("btn_ai", "primary"),
         ("btn_academy", None),
         ("btn_smart", None),
-        ("btn_errors", None),
-        ("btn_vocab", None),
         ("btn_profile", None),
         ("btn_subscribe", "success"),
     ]
@@ -103,6 +101,7 @@ def main_reply_keyboard(miniapp_url: str | None = None, vip: bool = False) -> Re
 
 
 def welcome_inline_keyboard(miniapp_url: str | None = None, subscribe_url: str | None = None) -> InlineKeyboardMarkup:
+    """Focused, non-distracting /start actions (max 4 buttons)."""
     rows: list[list[InlineKeyboardButton]] = []
     if miniapp_url and miniapp_url.lower().startswith("https://"):
         rows.append([
@@ -112,19 +111,9 @@ def welcome_inline_keyboard(miniapp_url: str | None = None, subscribe_url: str |
                 style="primary",
             )
         ])
-    rows.extend([
-        [
-            InlineKeyboardButton(text=texts.label("wbtn_daily"), callback_data="card:daily10:0:0"),
-            InlineKeyboardButton(text=texts.label("wbtn_smart"), callback_data="card:smart:0:0"),
-        ],
-        [
-            InlineKeyboardButton(text=texts.label("wbtn_diag"), callback_data="card:diag20:0:0"),
-            InlineKeyboardButton(text=texts.label("wbtn_academy"), callback_data="menu:cats"),
-        ],
-        [
-            InlineKeyboardButton(text=texts.label("wbtn_vocab"), callback_data="srs:v:0:0"),
-            InlineKeyboardButton(text=texts.label("wbtn_idioms"), callback_data="idioms:list:all:0"),
-        ],
+    rows.append([
+        InlineKeyboardButton(text="🧪 Bilimni baholash", callback_data="card:diag20:0:0"),
+        InlineKeyboardButton(text=texts.label("wbtn_academy"), callback_data="menu:cats"),
     ])
     if subscribe_url:
         rows.append([InlineKeyboardButton(text=texts.label("wbtn_subscribe"), callback_data="vip:prices", style="success")])
@@ -159,32 +148,95 @@ def academy_keyboard(categories: list[dict[str, Any]], bot_username: str) -> Inl
             )
         ])
     rows.append([
-        InlineKeyboardButton(text="💬 Idiomlar & Nuances (24)", callback_data="idioms:list:all:0"),
-        InlineKeyboardButton(text="📕 PDF Kutubxona", callback_data="menu:pdf"),
+        InlineKeyboardButton(text="🎙 SRS Lug'at", callback_data="srs:v:0:0"),
+        InlineKeyboardButton(text="💬 Idiomlar (24)", callback_data="idioms:list:all:0"),
+        InlineKeyboardButton(text="📕 PDF", callback_data="menu:pdf"),
     ])
     rows.append([
-        InlineKeyboardButton(text="📝 Quiz Tuzuvchi (Word/AI)", callback_data="menu:my_quizzes"),
+        InlineKeyboardButton(text="🧠 Xatolar", callback_data="menu:errors"),
+        InlineKeyboardButton(text="📝 Quiz Tuzuvchi", callback_data="menu:my_quizzes"),
         InlineKeyboardButton(text="👥 Guruhda Poll", url=group_url),
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def units_keyboard(units: list[dict[str, Any]], has_full_access: bool = False) -> InlineKeyboardMarkup:
-    """Unit picker. A unit shows 🔒 only when this user really cannot open it."""
+def _unit_track(u: dict[str, Any]) -> str:
+    num = int(u.get("unit_number") or 0)
+    if 100 < num < 200:
+        return "grammar"
+    if num >= 200:
+        return "vocab"
+    return "core"
+
+
+def units_keyboard(
+    units: list[dict[str, Any]],
+    has_full_access: bool = False,
+    *,
+    cat_id: int | None = None,
+    track: str = "all",
+    page: int = 0,
+) -> InlineKeyboardMarkup:
+    """Unit picker with track filter (Grammar/Vocabulary) + pagination for 60-topic levels."""
     rows: list[list[InlineKeyboardButton]] = []
-    pair: list[InlineKeyboardButton] = []
-    for u in units:
-        tag = "🆓" if (u.get("is_free", 1) or has_full_access) else "🔒"
-        btn = InlineKeyboardButton(
-            text=f"{tag} Unit {u['unit_number']} · {u['q_count']} savol",
-            callback_data=f"bunit:{u['id']}",
-        )
-        pair.append(btn)
-        if len(pair) == 2:
+    use_tracks = len(units) > 12 and cat_id is not None
+
+    if use_tracks:
+        g_cnt = sum(1 for u in units if _unit_track(u) == "grammar")
+        v_cnt = sum(1 for u in units if _unit_track(u) == "vocab")
+        c_cnt = sum(1 for u in units if _unit_track(u) == "core")
+        track_row: list[InlineKeyboardButton] = []
+        if g_cnt:
+            lbl = f"{'✓ ' if track == 'grammar' else ''}📘 Grammar ({g_cnt})"
+            track_row.append(InlineKeyboardButton(text=lbl, callback_data=f"cat:{cat_id}:grammar:0"))
+        if v_cnt:
+            lbl = f"{'✓ ' if track == 'vocab' else ''}📚 Vocab ({v_cnt})"
+            track_row.append(InlineKeyboardButton(text=lbl, callback_data=f"cat:{cat_id}:vocab:0"))
+        if c_cnt:
+            lbl = f"{'✓ ' if track == 'core' else ''}⚡ Asosiy ({c_cnt})"
+            track_row.append(InlineKeyboardButton(text=lbl, callback_data=f"cat:{cat_id}:core:0"))
+        if track_row:
+            rows.append(track_row)
+
+        filtered = [u for u in units if track == "all" or _unit_track(u) == track]
+        per_page = 10
+        total_pages = max(1, (len(filtered) + per_page - 1) // per_page)
+        page = max(0, min(page, total_pages - 1))
+        visible = filtered[page * per_page : (page + 1) * per_page]
+
+        for u in visible:
+            tag = "🆓" if (u.get("is_free", 1) or has_full_access) else "🔒"
+            title_short = str(u.get("title") or f"Unit {u['unit_number']}").replace("📘 ", "").replace("📚 ", "")[:40]
+            rows.append([
+                InlineKeyboardButton(
+                    text=f"{tag} {title_short} · {u['q_count']}",
+                    callback_data=f"bunit:{u['id']}",
+                )
+            ])
+
+        if total_pages > 1:
+            nav: list[InlineKeyboardButton] = []
+            if page > 0:
+                nav.append(InlineKeyboardButton(text="⬅️ Oldingi", callback_data=f"cat:{cat_id}:{track}:{page - 1}"))
+            nav.append(InlineKeyboardButton(text=f"📄 {page + 1}/{total_pages}", callback_data=f"cat:{cat_id}:{track}:{page}"))
+            if page + 1 < total_pages:
+                nav.append(InlineKeyboardButton(text="Keyingi ➡️", callback_data=f"cat:{cat_id}:{track}:{page + 1}"))
+            rows.append(nav)
+    else:
+        pair: list[InlineKeyboardButton] = []
+        for u in units:
+            tag = "🆓" if (u.get("is_free", 1) or has_full_access) else "🔒"
+            btn = InlineKeyboardButton(
+                text=f"{tag} Unit {u['unit_number']} · {u['q_count']} savol",
+                callback_data=f"bunit:{u['id']}",
+            )
+            pair.append(btn)
+            if len(pair) == 2:
+                rows.append(pair)
+                pair = []
+        if pair:
             rows.append(pair)
-            pair = []
-    if pair:
-        rows.append(pair)
+
     rows.append([InlineKeyboardButton(text="⬅️ Akademiyaga qaytish", callback_data="menu:cats")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -266,13 +318,19 @@ def poll_stop_keyboard(chat_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def post_quiz_keyboard(replay_card_cb: str, back_cb: str, error_count: int = 0) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = [
-        [
-            InlineKeyboardButton(text="🔁 Qayta yechish", callback_data=replay_card_cb),
-            InlineKeyboardButton(text="📈 Profil & Radar", callback_data="menu:stats"),
-        ]
-    ]
+def post_quiz_keyboard(
+    replay_card_cb: str,
+    back_cb: str,
+    error_count: int = 0,
+    cert_cb: str | None = None,
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if cert_cb:
+        rows.append([InlineKeyboardButton(text="📜 Sertifikatni yuklash (PDF)", callback_data=cert_cb, style="success")])
+    rows.append([
+        InlineKeyboardButton(text="🔁 Qayta yechish", callback_data=replay_card_cb),
+        InlineKeyboardButton(text="📈 Profil & Radar", callback_data="menu:stats"),
+    ])
     if error_count > 0:
         rows.append([
             InlineKeyboardButton(

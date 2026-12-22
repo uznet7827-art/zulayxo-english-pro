@@ -309,6 +309,44 @@ def _render_summary_text(
     return txt, err_total
 
 
+async def _send_topic_certificate(
+    bot: Any,
+    chat_id: int,
+    user_id: int,
+    title: str,
+    correct: int,
+    total: int,
+) -> None:
+    if total <= 0 or not hasattr(bot, "send_document"):
+        return
+    user = db.get_tg_user(user_id) or {}
+    student_name = str(user.get("first_name") or "O'quvchi")
+    cefr, _, _ = db.estimate_cefr_and_ielts(
+        int(user.get("correct_count") or 0),
+        int(user.get("answered_count") or 0),
+    )
+    with suppress(Exception):
+        cert_path = await asyncio.to_thread(
+            pdf_gen.generate_topic_certificate_pdf,
+            student_name=student_name,
+            topic_title=title,
+            score=correct,
+            total=total,
+            tg_id=user_id,
+            cefr_label=cefr,
+        )
+        await bot.send_document(
+            chat_id,
+            FSInputFile(cert_path),
+            caption=(
+                f"📜 <b>Sertifikat tayyor!</b>\n"
+                f"📘 Mavzu: <b>{html.escape(title)}</b>\n"
+                f"🎯 Natija: <b>{correct}/{total}</b>"
+            ),
+            parse_mode="HTML",
+        )
+
+
 # --- 30s Live Poll Runner ---
 
 
@@ -438,6 +476,15 @@ async def _launch_poll_sequence(
             reply_markup=keyboards.post_quiz_keyboard(replay_cb, back_cb, err_total),
             parse_mode="HTML",
         )
+        if int(stats_tracker["answered"]) > 0 and chat_type == "private":
+            await _send_topic_certificate(
+                bot,
+                chat_id,
+                user_id,
+                title,
+                int(stats_tracker["correct"]),
+                int(stats_tracker["answered"]),
+            )
     except Exception:
         logger.exception("Poll Arena error in chat %s", chat_id)
     finally:
@@ -1029,20 +1076,33 @@ async def cb_categories(cb: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("cat:"))
 async def cb_category_units(cb: CallbackQuery) -> None:
-    cat_id = int(cb.data.split(":")[1])
+    parts = cb.data.split(":")
+    cat_id = int(parts[1])
+    track = parts[2] if len(parts) > 2 else "all"
+    page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
     user, _ = await _ensure_user(cb)
     cat = db.get_bot_category(cat_id)
     units = db.list_category_units(cat_id)
     if not cat:
         await _safe_answer(cb, "Bo‘lim topilmadi", show_alert=True)
         return
+    if track == "all" and len(units) > 12:
+        track = "grammar"
+    track_label = {
+        "grammar": "📘 Grammar (30 mavzu)",
+        "vocab": "📚 Vocabulary (30 mavzu)",
+        "core": "⚡ Asosiy & Pro darslar",
+    }.get(track, "Barcha mavzular")
     await _safe_answer(cb)
     await _safe_edit(
         cb,
-        f"<b>{html.escape(cat['title'])}</b>\n<i>{html.escape(cat['description'])}</i>\n\nUnitni tanlang:",
+        f"<b>{html.escape(cat['title'])}</b>\n<i>{html.escape(cat['description'])}</i>\n\nBo‘lim: <b>{track_label}</b> · Mavzuni tanlang:",
         keyboards.units_keyboard(
             units,
             has_full_access=db.can_open_category(user["tg_id"], cat_id),
+            cat_id=cat_id,
+            track=track,
+            page=page,
         ),
     )
 
@@ -1068,7 +1128,9 @@ async def cb_unit_chunks(cb: CallbackQuery) -> None:
             cb,
             f"🔒 <b>{html.escape(unit['title'])} — PREMIUM DARS</b>\n\n"
             "Bepul sinov muddatingiz tugagan. Premium darslarni ochish uchun obuna oling 👇",
-            _with_subscribe_row(keyboards.units_keyboard(db.list_category_units(unit["category_id"]))),
+            _with_subscribe_row(
+                keyboards.units_keyboard(db.list_category_units(unit["category_id"]), cat_id=int(unit["category_id"]))
+            ),
         )
         return
 
@@ -1168,16 +1230,49 @@ async def cb_inline_quiz_finish(cb: CallbackQuery) -> None:
 
     await _safe_answer(cb)
     replay_cb = f"card:{sess['quiz_kind']}:{sess['source_id']}:all"
+    answered_cnt = int(sess["answered_cnt"])
+    correct_cnt = int(sess["correct_cnt"])
     summary_txt, err_total = _render_summary_text(
         title=sess["title"],
-        answered=int(sess["answered_cnt"]),
-        correct=int(sess["correct_cnt"]),
+        answered=answered_cnt,
+        correct=correct_cnt,
         xp_gain=int(sess["xp_earned"]),
         wrong_topics=sess["wrong_topics"],
         user_id=cb.from_user.id,
         label="🏁 Interaktiv Mashq yakunlandi!",
     )
-    await _safe_edit(cb, summary_txt, keyboards.post_quiz_keyboard(replay_cb, "menu:cats", err_total))
+    cert_cb = f"cert:s:{sid}" if answered_cnt > 0 else None
+    await _safe_edit(cb, summary_txt, keyboards.post_quiz_keyboard(replay_cb, "menu:cats", err_total, cert_cb=cert_cb))
+    if answered_cnt > 0 and cb.message:
+        await _send_topic_certificate(
+            cb.bot,
+            cb.message.chat.id,
+            cb.from_user.id,
+            sess["title"],
+            correct_cnt,
+            answered_cnt,
+        )
+
+
+@router.callback_query(F.data.startswith("cert:s:"))
+async def cb_download_cert_session(cb: CallbackQuery) -> None:
+    if not cb.from_user or not cb.message:
+        await _safe_answer(cb)
+        return
+    sid = cb.data.split(":", 2)[2]
+    sess = db.get_inline_quiz_session(sid)
+    if not sess or int(sess["answered_cnt"]) <= 0:
+        await _safe_answer(cb, "Sertifikat uchun avval testni yakunlang.", show_alert=True)
+        return
+    await _safe_answer(cb, "📜 Sertifikat tayyorlanmoqda...")
+    await _send_topic_certificate(
+        cb.bot,
+        cb.message.chat.id,
+        cb.from_user.id,
+        sess["title"],
+        int(sess["correct_cnt"]),
+        int(sess["answered_cnt"]),
+    )
 
 
 @router.callback_query(F.data.startswith("run:"))

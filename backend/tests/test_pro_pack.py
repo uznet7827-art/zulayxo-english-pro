@@ -61,7 +61,7 @@ def test_bank_has_325_questions_and_50_free() -> None:
     with db.db_session() as conn:
         total = conn.execute("SELECT COUNT(*) FROM bot_questions").fetchone()[0]
         assert total >= 300
-        assert total == 90 + len(pro_pack.all_pro_questions())
+        assert total == 90 + len(pro_pack.all_pro_questions()) + 900
         assert pro_pack.count_free_questions(conn) == 50
 
 

@@ -38,6 +38,7 @@ import {
   type QuizQuestionItem,
   type QuizSessionPayload,
   type SrsWordItem,
+  downloadCertificate,
   fetchPronunciation,
   miniappApi,
   openExternal,
@@ -101,6 +102,9 @@ export const MiniApp: React.FC = () => {
 
   // Category expansion
   const [openCatId, setOpenCatId] = useState<number | null>(null);
+  const [academyTrack, setAcademyTrack] = useState<"all" | "grammar" | "vocab" | "core">("all");
+  const [academySearch, setAcademySearch] = useState("");
+  const [certBusy, setCertBusy] = useState(false);
 
   // Active quiz session state
   const [quizSession, setQuizSession] = useState<QuizSessionPayload | null>(null);
@@ -798,6 +802,49 @@ export const MiniApp: React.FC = () => {
                     </div>
                   )}
 
+                  <div className="mx-auto max-w-md rounded-2xl border border-amber-400/35 bg-gradient-to-r from-amber-50 to-yellow-50 p-3.5 text-left dark:bg-amber-500/10">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-extrabold text-amber-800 dark:text-amber-300">
+                          📜 Mavzu Sertifikati Tayyor!
+                        </p>
+                        <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          {quizSession.title} · {quizScore}/{quizSession.questions.length}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={certBusy}
+                        onClick={async () => {
+                          setCertBusy(true);
+                          try {
+                            const blob = await downloadCertificate(
+                              quizSession.title,
+                              quizScore,
+                              quizSession.questions.length
+                            );
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = "Zulayho_Sertifikat.pdf";
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                            window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+                            notify("Sertifikat yuklandi!", "success");
+                          } catch (err) {
+                            notify(err instanceof Error ? err.message : "Sertifikat yuklanmadi", "error");
+                          } finally {
+                            setCertBusy(false);
+                          }
+                        }}
+                        className="btn-push shrink-0 rounded-xl bg-amber-500 px-3 py-2 text-xs font-extrabold text-slate-950 shadow-sm disabled:opacity-50"
+                      >
+                        {certBusy ? "Tayyorlanmoqda..." : "📥 PDF Yuklash"}
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="mx-auto flex max-w-md flex-wrap gap-2.5">
                     <button
                       type="button"
@@ -851,7 +898,7 @@ export const MiniApp: React.FC = () => {
                   <section className="vip-badge rounded-3xl p-4 text-slate-950 shadow-[0_8px_30px_rgba(245,158,11,0.35)]">
                     <p className="text-base font-extrabold">👑 VIP obuna faol</p>
                     <p className="mt-1 text-xs font-semibold text-slate-900/80">
-                      AI Ustoz, 325+ savol va talaffuz cheksiz · Reytingda Top 50
+                      AI Ustoz, {data.stats.total_questions}+ savol va talaffuz cheksiz · Reytingda Top 50
                     </p>
                   </section>
                 )}
@@ -1094,42 +1141,97 @@ export const MiniApp: React.FC = () => {
                           </div>
                         </button>
 
-                        {isOpen && (
-                          <div className="space-y-2 border-t border-slate-900/10 px-4 pt-2 pb-4 dark:border-white/10">
-                            {cat.units.map((u) => (
-                              <div
-                                key={u.id}
-                                className="ed-card flex items-center justify-between gap-3 rounded-2xl p-3"
-                              >
-                                <div className="min-w-0">
-                                  <p className="truncate text-xs font-bold text-slate-900 dark:text-white sm:text-sm">
-                                    {u.title.startsWith("Unit") ? u.title : `Unit ${u.unit_number} · ${u.title}`}
-                                  </p>
-                                  <p className="text-[11px] text-slate-500">
-                                    {u.q_count} ta savol ·{" "}
-                                    <span
-                                      className={
-                                        u.is_free === 0
-                                          ? "font-bold text-[#D4A843]"
-                                          : "font-semibold text-emerald-600 dark:text-emerald-400"
-                                      }
-                                    >
-                                      {u.is_free === 0 ? "🔒 Premium" : "Bepul"}
-                                    </span>
-                                  </p>
+                        {isOpen && (() => {
+                          const trackOf = (num: number) =>
+                            num > 100 && num < 200 ? "grammar" : num >= 200 ? "vocab" : "core";
+                          const hasTracks = cat.units.length > 10;
+                          const gCnt = cat.units.filter((u) => trackOf(u.unit_number) === "grammar").length;
+                          const vCnt = cat.units.filter((u) => trackOf(u.unit_number) === "vocab").length;
+                          const cCnt = cat.units.filter((u) => trackOf(u.unit_number) === "core").length;
+                          const qLower = academySearch.trim().toLowerCase();
+                          const visibleUnits = cat.units.filter((u) => {
+                            if (hasTracks && academyTrack !== "all" && trackOf(u.unit_number) !== academyTrack) {
+                              return false;
+                            }
+                            if (qLower && !u.title.toLowerCase().includes(qLower)) return false;
+                            return true;
+                          });
+                          return (
+                            <div className="space-y-2 border-t border-slate-900/10 px-4 pt-3 pb-4 dark:border-white/10">
+                              {hasTracks && (
+                                <div className="space-y-2 pb-1">
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {[
+                                      { id: "all" as const, label: `Barchasi (${cat.units.length})` },
+                                      ...(gCnt ? [{ id: "grammar" as const, label: `📘 Grammar (${gCnt})` }] : []),
+                                      ...(vCnt ? [{ id: "vocab" as const, label: `📚 Vocabulary (${vCnt})` }] : []),
+                                      ...(cCnt ? [{ id: "core" as const, label: `⚡ Asosiy (${cCnt})` }] : []),
+                                    ].map((pill) => (
+                                      <button
+                                        key={pill.id}
+                                        type="button"
+                                        onClick={() => setAcademyTrack(pill.id)}
+                                        className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                                          academyTrack === pill.id
+                                            ? "bg-slate-950 text-white dark:bg-white dark:text-slate-950"
+                                            : "bg-slate-900/5 text-slate-600 dark:bg-white/10 dark:text-slate-300"
+                                        }`}
+                                      >
+                                        {pill.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <input
+                                    type="search"
+                                    value={academySearch}
+                                    onChange={(e) => setAcademySearch(e.target.value)}
+                                    placeholder="Mavzu nomidan qidirish..."
+                                    className="w-full rounded-xl border border-slate-900/10 bg-white/80 px-3 py-1.5 text-xs outline-none focus:border-sky-500 dark:border-white/10 dark:bg-white/5"
+                                  />
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => launchQuiz("unit", u.id)}
-                                  className="btn-push inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-950 px-3 py-1.5 text-xs font-bold text-white dark:bg-white dark:text-slate-950"
+                              )}
+                              {visibleUnits.map((u) => (
+                                <div
+                                  key={u.id}
+                                  className="ed-card flex items-center justify-between gap-3 rounded-2xl p-3"
                                 >
-                                  <Play className="h-3 w-3" />
-                                  Yechish
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                                  <div className="min-w-0">
+                                    <p className="truncate text-xs font-bold text-slate-900 dark:text-white sm:text-sm">
+                                      {u.unit_number >= 100 || u.title.startsWith("Unit")
+                                        ? u.title
+                                        : `Unit ${u.unit_number} · ${u.title}`}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500">
+                                      {u.q_count} ta savol ·{" "}
+                                      <span
+                                        className={
+                                          u.is_free === 0
+                                            ? "font-bold text-[#D4A843]"
+                                            : "font-semibold text-emerald-600 dark:text-emerald-400"
+                                        }
+                                      >
+                                        {u.is_free === 0 ? "🔒 Premium" : "Bepul"}
+                                      </span>
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => launchQuiz("unit", u.id)}
+                                    className="btn-push inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-950 px-3 py-1.5 text-xs font-bold text-white dark:bg-white dark:text-slate-950"
+                                  >
+                                    <Play className="h-3 w-3" />
+                                    Yechish
+                                  </button>
+                                </div>
+                              ))}
+                              {visibleUnits.length === 0 && (
+                                <p className="py-3 text-center text-xs text-slate-500">
+                                  Mos mavzu topilmadi.
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     );
                   })}
