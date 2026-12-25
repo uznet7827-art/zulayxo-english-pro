@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   FileText,
   Flame,
+  Gamepad2,
   Layers,
   Moon,
   Play,
@@ -47,6 +48,21 @@ import {
 
 type MiniTab = "home" | "errors" | "vocab" | "studio" | "radar";
 type VocabSubTab = "srs" | "dict" | "cards";
+
+const MINI_GAME_FALLBACK_PAIRS: Array<{ id: number; en: string; uz: string }> = [
+  { id: 1, en: "achieve", uz: "erishmoq" },
+  { id: 2, en: "fluent", uz: "ravon" },
+  { id: 3, en: "improve", uz: "yaxshilamoq" },
+  { id: 4, en: "consistent", uz: "izchil" },
+  { id: 5, en: "courage", uz: "jasorat" },
+  { id: 6, en: "clarify", uz: "aniqlashtirmoq" },
+  { id: 7, en: "reliable", uz: "ishonchli" },
+  { id: 8, en: "inspire", uz: "ilhomlantirmoq" },
+  { id: 9, en: "habit", uz: "odat" },
+  { id: 10, en: "patient", uz: "sabrli" },
+  { id: 11, en: "dedicate", uz: "bag'ishlamoq" },
+  { id: 12, en: "milestone", uz: "muhim marra" },
+];
 
 const PDF_GUIDES = [
   {
@@ -102,7 +118,7 @@ export const MiniApp: React.FC = () => {
 
   // Category expansion
   const [openCatId, setOpenCatId] = useState<number | null>(null);
-  const [academyTrack, setAcademyTrack] = useState<"all" | "grammar" | "vocab" | "core">("all");
+  const [academyTrack, setAcademyTrack] = useState<"all" | "grammar" | "vocab">("all");
   const [academySearch, setAcademySearch] = useState("");
   const [certBusy, setCertBusy] = useState(false);
 
@@ -121,6 +137,19 @@ export const MiniApp: React.FC = () => {
   const [quizXp, setQuizXp] = useState(0);
   const [quizWrongTopics, setQuizWrongTopics] = useState<string[]>([]);
   const [quizFinished, setQuizFinished] = useState(false);
+
+  // 10-question Milestone Word-Match Blitz mini-game
+  const [bonusGame, setBonusGame] = useState<{
+    milestone: number;
+    pairs: Array<{ id: number; en: string; uz: string }>;
+    uzShuffled: Array<{ id: number; uz: string }>;
+    selectedEn: number | null;
+    matchedIds: number[];
+    wrongPair: boolean;
+    timeLeft: number;
+    won: boolean;
+    awardedXp: number;
+  } | null>(null);
 
   // Error lab
   const [errorItems, setErrorItems] = useState<QuizQuestionItem[]>([]);
@@ -264,8 +293,88 @@ export const MiniApp: React.FC = () => {
       setQuizXp(0);
       setQuizWrongTopics([]);
       setQuizFinished(false);
+      setBonusGame(null);
     } catch (err) {
       notify(err instanceof Error ? err.message : "Test boshlanmadi", "error");
+    }
+  };
+
+  useEffect(() => {
+    if (!bonusGame || bonusGame.won || bonusGame.timeLeft <= 0) return;
+    const t = window.setTimeout(() => {
+      setBonusGame((prev) => (prev && !prev.won ? { ...prev, timeLeft: Math.max(0, prev.timeLeft - 1) } : prev));
+    }, 1000);
+    return () => window.clearTimeout(t);
+  }, [bonusGame]);
+
+  const openBonusMiniGame = (milestone: number) => {
+    const rawPool =
+      cards.length >= 6
+        ? cards.map((c, idx) => ({ id: c.id || idx + 1, en: c.term_en, uz: c.short_uz }))
+        : MINI_GAME_FALLBACK_PAIRS;
+    const offset = ((milestone * 7 + (quizSession?.source_id || 1) * 3) % Math.max(1, rawPool.length - 4));
+    const sliced = rawPool.slice(offset, offset + 4);
+    const pairs = sliced.length === 4 ? sliced : MINI_GAME_FALLBACK_PAIRS.slice(0, 4);
+    const uzShuffled = [...pairs]
+      .map((p) => ({ id: p.id, uz: p.uz }))
+      .sort((a, b) => a.uz.localeCompare(b.uz));
+    setBonusGame({
+      milestone,
+      pairs,
+      uzShuffled,
+      selectedEn: null,
+      matchedIds: [],
+      wrongPair: false,
+      timeLeft: 20,
+      won: false,
+      awardedXp: 0,
+    });
+    triggerHaptic("light");
+  };
+
+  const advanceAfterQuestion = () => {
+    if (!quizSession) return;
+    setBonusGame(null);
+    if (qIdx + 1 >= quizSession.questions.length) {
+      setQuizFinished(true);
+      void loadErrors();
+      void loadBootstrap();
+    } else {
+      setQIdx((prev) => prev + 1);
+      setChosenOpt(null);
+      setAnswerFeedback(null);
+    }
+  };
+
+  const handleBonusUzTap = async (uzId: number) => {
+    if (!bonusGame || bonusGame.won || bonusGame.timeLeft <= 0 || bonusGame.matchedIds.includes(uzId)) return;
+    if (bonusGame.selectedEn === null) return;
+    if (bonusGame.selectedEn === uzId) {
+      const nextMatched = [...bonusGame.matchedIds, uzId];
+      const isComplete = nextMatched.length >= bonusGame.pairs.length;
+      triggerHaptic("success");
+      setBonusGame((prev) =>
+        prev
+          ? { ...prev, matchedIds: nextMatched, selectedEn: null, wrongPair: false, won: isComplete }
+          : prev
+      );
+      if (isComplete) {
+        try {
+          const milestoneKey = `ma:${quizSession?.mode || "q"}:${quizSession?.source_id || 0}:${bonusGame.milestone}`;
+          const res = await miniappApi.awardBonusXp(25, milestoneKey);
+          setData((prev) => (prev ? { ...prev, profile: res.profile } : prev));
+          if (res.xp_gain > 0) {
+            setQuizXp((p) => p + res.xp_gain);
+          }
+          setBonusGame((prev) => (prev ? { ...prev, awardedXp: res.xp_gain } : prev));
+          notify(`🎮 Bonus o'yin g'alabasi! +${res.xp_gain || 25} XP`, "success");
+        } catch {
+          notify("🎮 Ajoyib! Barcha so'zlar moslandi!", "success");
+        }
+      }
+    } else {
+      triggerHaptic("error");
+      setBonusGame((prev) => (prev ? { ...prev, selectedEn: null, wrongPair: true } : prev));
     }
   };
 
@@ -306,15 +415,12 @@ export const MiniApp: React.FC = () => {
 
   const handleNextQuestion = () => {
     if (!quizSession) return;
-    if (qIdx + 1 >= quizSession.questions.length) {
-      setQuizFinished(true);
-      void loadErrors();
-      void loadBootstrap();
-    } else {
-      setQIdx((prev) => prev + 1);
-      setChosenOpt(null);
-      setAnswerFeedback(null);
+    const answeredSoFar = qIdx + 1;
+    if (answeredSoFar > 0 && answeredSoFar % 10 === 0 && !bonusGame) {
+      openBonusMiniGame(answeredSoFar);
+      return;
     }
+    advanceAfterQuestion();
   };
 
   const handleClearErrors = async () => {
@@ -567,7 +673,7 @@ export const MiniApp: React.FC = () => {
                     Premium Dars · Qulfda
                   </h2>
                   <p className="mx-auto max-w-md text-xs leading-relaxed text-slate-600 dark:text-slate-300 sm:text-sm">
-                    Har bir bo‘limning dastlabki <b>2 ta darsi mutlaqo bepul</b>. 3-dars va barcha C1/Listening Premium darslarni ochish uchun obunani faollashtiring!
+                    Har bir darajaning dastlabki <b>3 ta darsi mutlaqo bepul</b> (har birida 100 ta test). Qolgan barcha A1–C1 darslarini ochish uchun VIP obunani faollashtiring!
                   </p>
                   <div className="mx-auto max-w-sm rounded-2xl border border-amber-400/40 bg-amber-50/90 p-3.5 text-left text-xs text-slate-700 dark:bg-amber-500/10 dark:text-slate-200">
                     <p className="font-bold text-amber-700 dark:text-amber-300">👑 Premium imkoniyatlari:</p>
@@ -597,6 +703,121 @@ export const MiniApp: React.FC = () => {
                       Orqaga
                     </button>
                   </div>
+                </div>
+              ) : bonusGame ? (
+                /* 10-QUESTION MILESTONE WORD-MATCH BLITZ MINI-GAME */
+                <div className="space-y-4 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-3 py-1 text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
+                      <Gamepad2 className="h-4 w-4" />
+                      {bonusGame.milestone}-Savol Bonus O'yini · +25 XP
+                    </span>
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-xs font-extrabold ${
+                        bonusGame.timeLeft <= 5
+                          ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                          : "bg-slate-900/5 text-slate-700 dark:bg-white/10 dark:text-slate-200"
+                      }`}
+                    >
+                      ⏱ {bonusGame.timeLeft}s
+                    </span>
+                  </div>
+
+                  <div>
+                    <h3 className="text-base font-extrabold text-slate-950 dark:text-white sm:text-lg">
+                      Word-Match Blitz: Juftliklarni moslang ({bonusGame.matchedIds.length}/4)
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      Chapdan inglizcha so'zni, o'ngdan o'zbekcha tarjimasini bosing!
+                    </p>
+                  </div>
+
+                  {bonusGame.wrongPair && (
+                    <p className="rounded-xl bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-300">
+                      Mos kelmadi — boshqa juftlikni sinab ko'ring!
+                    </p>
+                  )}
+
+                  {!bonusGame.won && bonusGame.timeLeft > 0 ? (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="space-y-2">
+                        {bonusGame.pairs.map((p) => {
+                          const matched = bonusGame.matchedIds.includes(p.id);
+                          const selected = bonusGame.selectedEn === p.id;
+                          return (
+                            <button
+                              key={`en-${p.id}`}
+                              type="button"
+                              disabled={matched}
+                              onClick={() =>
+                                setBonusGame((prev) =>
+                                  prev ? { ...prev, selectedEn: p.id, wrongPair: false } : prev
+                                )
+                              }
+                              className={`btn-push w-full rounded-2xl border px-3 py-3 text-left text-xs font-bold transition sm:text-sm ${
+                                matched
+                                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 opacity-70 dark:text-emerald-300"
+                                  : selected
+                                    ? "border-sky-500 bg-sky-500/15 text-sky-900 shadow-sm dark:text-white"
+                                    : "border-slate-900/10 bg-white/85 text-slate-900 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+                              }`}
+                            >
+                              {matched ? `✅ ${p.en}` : p.en}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="space-y-2">
+                        {bonusGame.uzShuffled.map((item) => {
+                          const matched = bonusGame.matchedIds.includes(item.id);
+                          return (
+                            <button
+                              key={`uz-${item.id}`}
+                              type="button"
+                              disabled={matched || bonusGame.selectedEn === null}
+                              onClick={() => void handleBonusUzTap(item.id)}
+                              className={`btn-push w-full rounded-2xl border px-3 py-3 text-left text-xs font-semibold transition sm:text-sm ${
+                                matched
+                                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 opacity-70 dark:text-emerald-300"
+                                  : bonusGame.selectedEn !== null
+                                    ? "border-amber-500/40 bg-amber-50/80 text-slate-900 hover:border-amber-500 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-white"
+                                    : "border-slate-900/10 bg-white/60 text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300"
+                              }`}
+                            >
+                              {matched ? `✅ ${item.uz}` : item.uz}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      className={`rounded-2xl border p-4 text-center ${
+                        bonusGame.won
+                          ? "border-emerald-500/35 bg-emerald-500/15"
+                          : "border-amber-500/35 bg-amber-500/10"
+                      }`}
+                    >
+                      <p className="text-base font-extrabold text-slate-950 dark:text-white">
+                        {bonusGame.won
+                          ? `🏆 Tabriklaymiz! +${bonusGame.awardedXp || 25} Bonus XP olindi!`
+                          : "⏱ Vaqt tugadi — testni davom ettiring!"}
+                      </p>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={advanceAfterQuestion}
+                    className="btn-push flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-950 px-4 py-3 text-sm font-bold text-white dark:bg-white dark:text-slate-950"
+                  >
+                    {bonusGame.won || bonusGame.timeLeft <= 0
+                      ? qIdx + 1 >= quizSession.questions.length
+                        ? "Natijani ko'rish"
+                        : "Testni davom ettirish"
+                      : "O'tkazib yuborish"}
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
                 </div>
               ) : !quizFinished ? (
                 <>
@@ -1143,11 +1364,10 @@ export const MiniApp: React.FC = () => {
 
                         {isOpen && (() => {
                           const trackOf = (num: number) =>
-                            num > 100 && num < 200 ? "grammar" : num >= 200 ? "vocab" : "core";
+                            num > 100 && num < 200 ? "grammar" : "vocab";
                           const hasTracks = cat.units.length > 10;
                           const gCnt = cat.units.filter((u) => trackOf(u.unit_number) === "grammar").length;
                           const vCnt = cat.units.filter((u) => trackOf(u.unit_number) === "vocab").length;
-                          const cCnt = cat.units.filter((u) => trackOf(u.unit_number) === "core").length;
                           const qLower = academySearch.trim().toLowerCase();
                           const visibleUnits = cat.units.filter((u) => {
                             if (hasTracks && academyTrack !== "all" && trackOf(u.unit_number) !== academyTrack) {
@@ -1165,7 +1385,6 @@ export const MiniApp: React.FC = () => {
                                       { id: "all" as const, label: `Barchasi (${cat.units.length})` },
                                       ...(gCnt ? [{ id: "grammar" as const, label: `📘 Grammar (${gCnt})` }] : []),
                                       ...(vCnt ? [{ id: "vocab" as const, label: `📚 Vocabulary (${vCnt})` }] : []),
-                                      ...(cCnt ? [{ id: "core" as const, label: `⚡ Asosiy (${cCnt})` }] : []),
                                     ].map((pill) => (
                                       <button
                                         key={pill.id}

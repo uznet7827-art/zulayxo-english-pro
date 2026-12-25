@@ -184,7 +184,6 @@ def units_keyboard(
     if use_tracks:
         g_cnt = sum(1 for u in units if _unit_track(u) == "grammar")
         v_cnt = sum(1 for u in units if _unit_track(u) == "vocab")
-        c_cnt = sum(1 for u in units if _unit_track(u) == "core")
         track_row: list[InlineKeyboardButton] = []
         if g_cnt:
             lbl = f"{'✓ ' if track == 'grammar' else ''}📘 Grammar ({g_cnt})"
@@ -192,9 +191,6 @@ def units_keyboard(
         if v_cnt:
             lbl = f"{'✓ ' if track == 'vocab' else ''}📚 Vocab ({v_cnt})"
             track_row.append(InlineKeyboardButton(text=lbl, callback_data=f"cat:{cat_id}:vocab:0"))
-        if c_cnt:
-            lbl = f"{'✓ ' if track == 'core' else ''}⚡ Asosiy ({c_cnt})"
-            track_row.append(InlineKeyboardButton(text=lbl, callback_data=f"cat:{cat_id}:core:0"))
         if track_row:
             rows.append(track_row)
 
@@ -295,8 +291,23 @@ def inline_question_keyboard(session_id: str, q_idx: int, options: list[str]) ->
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def inline_feedback_keyboard(session_id: str, next_idx: int, has_next: bool, total: int) -> InlineKeyboardMarkup:
+def inline_feedback_keyboard(
+    session_id: str,
+    next_idx: int,
+    has_next: bool,
+    total: int,
+    *,
+    bonus_milestone: int | None = None,
+) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
+    if bonus_milestone and bonus_milestone > 0:
+        rows.append([
+            InlineKeyboardButton(
+                text=f"🎮 {bonus_milestone}-Savol Bonus O'yini (+25 XP)",
+                callback_data=f"game:b:{session_id}:{bonus_milestone}",
+                style="success",
+            )
+        ])
     if has_next:
         rows.append([
             InlineKeyboardButton(
@@ -310,6 +321,35 @@ def inline_feedback_keyboard(session_id: str, next_idx: int, has_next: bool, tot
             InlineKeyboardButton(text="🏁 Yakuniy natijani ko'rish", callback_data=f"iqf:{session_id}")
         ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def bonus_game_keyboard(
+    session_id: str,
+    milestone: int,
+    step: int,
+    score: int,
+    options: list[tuple[str, bool]],
+    next_idx: int,
+    has_next: bool,
+) -> InlineKeyboardMarkup:
+    """3-round Word-Match Blitz buttons for every 10th quiz question."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for label, is_ok in options[:4]:
+        rows.append([
+            InlineKeyboardButton(
+                text=label[:44],
+                callback_data=f"game:p:{session_id}:{milestone}:{step}:{1 if is_ok else 0}:{score}",
+            )
+        ])
+    resume_cb = f"iqn:{session_id}:{next_idx}" if has_next else f"iqf:{session_id}"
+    rows.append([InlineKeyboardButton(text="⏭ O'tkazib yuborish", callback_data=resume_cb)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def bonus_game_done_keyboard(session_id: str, next_idx: int, has_next: bool) -> InlineKeyboardMarkup:
+    cb_data = f"iqn:{session_id}:{next_idx}" if has_next else f"iqf:{session_id}"
+    label = f"▶️ Testni davom ettirish ({next_idx + 1}-savol)" if has_next else "🏁 Yakuniy natijani ko'rish"
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data=cb_data, style="success")]])
 
 
 def poll_stop_keyboard(chat_id: int) -> InlineKeyboardMarkup:

@@ -5,6 +5,7 @@ from datetime import datetime
 import html
 import io
 import logging
+import random
 import secrets
 from contextlib import suppress
 from pathlib import Path
@@ -249,6 +250,12 @@ def _render_feedback_card(res: dict[str, Any], session_id: str) -> tuple[str, An
     )
     expl = html.escape(q.get("explanation") or "Ushbu savol Xato Laboratoriyasida kuzatilmoqda.")
     dots = _card_progress_dots(res["answered_cnt"], min(10, res["total"]), res["correct_cnt"])
+    milestone = res["answered_cnt"] if res["answered_cnt"] > 0 and res["answered_cnt"] % 10 == 0 else None
+    milestone_banner = (
+        f"\n\n🎉 <b>{milestone} ta savol marrasi! Pastdagi Bonus O'yinni o'ynab +25 XP oling 👇</b>"
+        if milestone
+        else ""
+    )
 
     text = (
         f"🃏 <b>{html.escape(res['title'])}</b>\n"
@@ -256,9 +263,10 @@ def _render_feedback_card(res: dict[str, Any], session_id: str) -> tuple[str, An
         f"<i>{html.escape(q['prompt'])}</i>\n\n"
         f"{status_line}\n\n"
         f"💡 <b>Tahlil:</b> {expl}"
+        f"{milestone_banner}"
     )
     return text, keyboards.inline_feedback_keyboard(
-        session_id, res["next_idx"], res["has_next"], res["total"]
+        session_id, res["next_idx"], res["has_next"], res["total"], bonus_milestone=milestone
     )
 
 
@@ -1091,7 +1099,6 @@ async def cb_category_units(cb: CallbackQuery) -> None:
     track_label = {
         "grammar": "📘 Grammar (30 mavzu)",
         "vocab": "📚 Vocabulary (30 mavzu)",
-        "core": "⚡ Asosiy & Pro darslar",
     }.get(track, "Barcha mavzular")
     await _safe_answer(cb)
     await _safe_edit(
@@ -1272,6 +1279,96 @@ async def cb_download_cert_session(cb: CallbackQuery) -> None:
         sess["title"],
         int(sess["correct_cnt"]),
         int(sess["answered_cnt"]),
+    )
+
+
+_FALLBACK_GAME_PAIRS: list[tuple[str, str]] = [
+    ("achieve", "erishmoq"),
+    ("fluent", "ravon"),
+    ("improve", "yaxshilamoq"),
+    ("habit", "odat"),
+    ("courage", "jasorat"),
+    ("patient", "sabrli"),
+    ("clarify", "aniqlashtirmoq"),
+    ("consistent", "izchil"),
+    ("reliable", "ishonchli"),
+    ("inspire", "ilhomlantirmoq"),
+    ("dedicate", "bag'ishlamoq"),
+    ("milestone", "muhim marra"),
+]
+
+
+def _build_bonus_game_round(sid: str, milestone: int, step: int) -> tuple[str, list[tuple[str, bool]]]:
+    """Deterministic 3-round English->Uzbek Word-Match Blitz round for every 10th question."""
+    cards = db.search_english_cards("") or []
+    pool = [(c["term_en"], c["short_uz"]) for c in cards if c.get("term_en") and c.get("short_uz")]
+    if len(pool) < 6:
+        pool = list(_FALLBACK_GAME_PAIRS)
+    rng = random.Random(f"{sid}:{milestone}:{step}")
+    chosen = rng.sample(pool, min(4, len(pool)))
+    target_en, target_uz = chosen[0]
+    options = [(target_uz, True)] + [(uz, False) for _, uz in chosen[1:4]]
+    rng.shuffle(options)
+    return target_en, options
+
+
+@router.callback_query(F.data.startswith("game:"))
+async def cb_bonus_game(cb: CallbackQuery) -> None:
+    if not cb.from_user:
+        await _safe_answer(cb)
+        return
+    parts = cb.data.split(":")
+    action = parts[1]
+    sid = parts[2]
+    milestone = int(parts[3])
+    sess = db.get_inline_quiz_session(sid)
+    if not sess:
+        await _safe_answer(cb, "Mashq sessiyasi tugagan", show_alert=True)
+        return
+
+    next_idx = int(sess["current_idx"])
+    has_next = next_idx < len(sess["questions"])
+
+    if action == "b":
+        step, score = 0, 0
+        await _safe_answer(cb, "🎮 Bonus O'yin boshlandi!")
+    elif action == "p":
+        prev_step = int(parts[4])
+        was_ok = int(parts[5]) == 1
+        prev_score = int(parts[6])
+        score = prev_score + (1 if was_ok else 0)
+        step = prev_step + 1
+        await _safe_answer(cb, "✅ Ajoyib!" if was_ok else "💡 Keyingisida topasiz!")
+        if step >= 3:
+            claim_key = f"tg:{sid}:{milestone}"
+            awarded, gain, total_xp = db.award_bonus_xp(
+                cb.from_user.id,
+                25,
+                claim_key=claim_key,
+                username=cb.from_user.username,
+                first_name=cb.from_user.first_name,
+            )
+            xp_msg = f"+{gain} XP qo‘shildi! (Jami: {total_xp} XP)" if awarded else f"Bu bosqich bonusi allaqachon olingan (Jami: {total_xp} XP)"
+            await _safe_edit(
+                cb,
+                f"🏆 <b>{milestone}-SAVOL BONUS O‘YINI YAKUNLANDI!</b>\n\n"
+                f"🎯 Natija: <b>{score}/3</b> to‘g‘ri juftlik\n"
+                f"⚡ Mukofot: <b>{html.escape(xp_msg)}</b>\n\n"
+                "Tayyor bo‘lsangiz testni davom ettiring 👇",
+                keyboards.bonus_game_done_keyboard(sid, next_idx, has_next),
+            )
+            return
+    else:
+        await _safe_answer(cb)
+        return
+
+    target_en, options = _build_bonus_game_round(sid, milestone, step)
+    await _safe_edit(
+        cb,
+        f"🎮 <b>WORD-MATCH BLITZ · Raund {step + 1}/3</b>\n"
+        f"🔥 Marra: <b>{milestone} ta savol</b>  ·  Mukofot: <b>+25 XP</b>\n\n"
+        f"«<b>{html.escape(target_en)}</b>» so‘zi/iborasining ma’nosini toping 👇",
+        keyboards.bonus_game_keyboard(sid, milestone, step, score, options, next_idx, has_next),
     )
 
 

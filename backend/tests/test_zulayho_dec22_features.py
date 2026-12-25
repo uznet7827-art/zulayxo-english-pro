@@ -16,58 +16,74 @@ from app.bot import keyboards, pdf_gen
 from app.bot.general_english_curriculum import GENERAL_ENGLISH_CURRICULUM
 from app.bot.pro_pack import build_question, pro_units
 from app.bot.seed_banks import seed_bot_banks
-from app.bot.zulayho_topics_pack import LEVEL_TOPICS_BY_SLUG
+from app.bot.zulayho_topics_pack import LEVEL_TOPICS_BY_SLUG, expanded_level_topics
 from app.main import app
 
 
 def test_300_zulayho_topics_well_formed_and_seeded(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "topics_300.db")
 
-    # Verify raw banks: 5 levels x 60 topics (30 grammar + 30 vocab) = 300 topics, 900 questions
+    # Verify full expanded banks: 5 levels x 60 topics x 100 unique questions = 30,000 questions
+    expanded = expanded_level_topics()
+    assert len(expanded) == 5
     total_topics = 0
-    all_prompts: set[str] = set()
-    existing_prompts = {
-        q[0] for c in GENERAL_ENGLISH_CURRICULUM for u in c["units"] for q in u["questions"]
-    } | {q[0] for units in pro_units().values() for u in units for q in u["questions"]}
+    total_expanded_qs = 0
+    total_free_units = 0
 
-    for slug, items in LEVEL_TOPICS_BY_SLUG.items():
+    for slug, items in expanded.items():
         assert len(items) == 60, slug
         g = [i for i in items if i["track"] == "grammar"]
         v = [i for i in items if i["track"] == "vocabulary"]
         assert [i["num"] for i in g] == list(range(1, 31)), slug
         assert [i["num"] for i in v] == list(range(1, 31)), slug
+        free_in_level = sum(1 for i in items if i["is_free"])
+        assert free_in_level == 3, slug
+        total_free_units += free_in_level
+
         for item in items:
             assert item["title"].strip() and len(item["rule_uz"].strip()) >= 20
-            assert len(item["questions"]) == 3, item["title"]
+            assert len(item["questions"]) == 100, item["title"]
+            topic_prompts: set[str] = set()
             for raw_q in item["questions"]:
                 prompt, options, idx, expl = build_question(raw_q)
-                assert prompt not in existing_prompts, f"Duplicate with base: {prompt}"
-                assert prompt not in all_prompts, f"Duplicate prompt: {prompt}"
-                all_prompts.add(prompt)
+                assert prompt not in topic_prompts, f"Duplicate prompt inside {item['title']}: {prompt}"
+                topic_prompts.add(prompt)
                 assert len(prompt) <= 290
                 assert len(options) == 4 and len({o.strip().lower() for o in options}) == 4
                 assert all(0 < len(o.strip()) <= 98 for o in options)
                 assert 0 <= idx < 4 and expl.strip()
+            total_expanded_qs += len(item["questions"])
         total_topics += len(items)
 
     assert total_topics == 300
-    assert len(all_prompts) == 900
+    assert total_expanded_qs == 30000
+    assert total_free_units == 15
 
     with TestClient(app):
         bot_db.init_bot_tables()
         seed_bot_banks()
         seed_bot_banks()  # idempotent check
 
-        a1 = [c for c in bot_db.list_bot_categories() if c["slug"] == "elementary-a1"][0]
+        cats = bot_db.list_bot_categories()
+        assert len(cats) == 5  # clean A1-C1 only, no listening-lab / Asosiy clutter
+        a1 = [c for c in cats if c["slug"] == "elementary-a1"][0]
         units = bot_db.list_category_units(a1["id"])
-        assert len(units) >= 63  # 3 base + pro + 30 grammar + 30 vocab
+        assert len(units) == 60  # 30 grammar + 30 vocab cleanly
+        assert sum(1 for u in units if u["is_free"]) == 3
+        assert all(u["q_count"] == 100 for u in units)
 
-        # Track-filtered paginated inline keyboard keeps rows clean and compact
+        # Track-filtered paginated inline keyboard keeps rows clean and removes Asosiy tab
         kb_g = keyboards.units_keyboard(units, has_full_access=True, cat_id=a1["id"], track="grammar", page=0)
         flat = [btn.text for row in kb_g.inline_keyboard for btn in row]
         assert any("Grammar (30)" in t for t in flat)
         assert any("Vocab (30)" in t for t in flat)
+        assert not any("Asosiy" in t for t in flat)
         assert len(kb_g.inline_keyboard) <= 14  # track row + 10 items + nav + back
+
+        # 10-question milestone bonus mini-game trigger in inline feedback keyboard
+        kb_10 = keyboards.inline_feedback_keyboard("sess1", 10, True, 100, bonus_milestone=10)
+        flat_10 = [btn.text for row in kb_10.inline_keyboard for btn in row]
+        assert any("Bonus O'yin" in t for t in flat_10)
 
 
 def test_streamlined_menus_and_certificates(tmp_path, monkeypatch) -> None:
@@ -138,3 +154,16 @@ def test_admin_auto_create_topics_offline_and_curated(tmp_path, monkeypatch) -> 
         units = bot_db.list_category_units(cat_id)
         assert len(units) == 2
         assert all(u["rule_uz"].strip() for u in units)
+
+        # Mini App 10-question bonus XP endpoint is idempotent per milestone_key
+        xp_before = client.get("/api/miniapp/bootstrap").json()["profile"]["xp"]
+        r_bonus1 = client.post("/api/miniapp/bonus-xp", json={"amount": 25, "milestone_key": "ma:test:10"})
+        assert r_bonus1.status_code == 200
+        assert r_bonus1.json()["awarded"] is True
+        assert r_bonus1.json()["xp_gain"] == 25
+        assert r_bonus1.json()["profile"]["xp"] == xp_before + 25
+
+        r_bonus2 = client.post("/api/miniapp/bonus-xp", json={"amount": 25, "milestone_key": "ma:test:10"})
+        assert r_bonus2.status_code == 200
+        assert r_bonus2.json()["awarded"] is False
+        assert r_bonus2.json()["xp_gain"] == 0

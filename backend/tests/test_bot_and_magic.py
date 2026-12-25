@@ -28,8 +28,8 @@ def test_zulayxo_pro_original_curriculum_srs_errors_and_mp3(tmp_path, monkeypatc
         seed_bot_banks()
 
         cats = bot_db.list_bot_categories()
-        assert len(cats) == 6
-        assert sum(c["q_count"] for c in cats) >= 1225
+        assert len(cats) == 5
+        assert sum(c["q_count"] for c in cats) == 30000
         assert all("TKT" not in c["title"] for c in cats)
 
         assert len(bot_db.list_english_cards("all")) == 24
@@ -155,8 +155,8 @@ def test_miniapp_full_api_and_security(tmp_path, monkeypatch):
         boot = client.get("/api/miniapp/bootstrap")
         assert boot.status_code == 200
         payload = boot.json()
-        assert len(payload["categories"]) == 6
-        assert payload["stats"]["total_questions"] >= 70
+        assert len(payload["categories"]) == 5
+        assert payload["stats"]["total_questions"] == 30000
         assert payload["stats"]["srs_total"] >= 20
         initial_xp = payload["profile"]["xp"]
 

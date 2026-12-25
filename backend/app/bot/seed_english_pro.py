@@ -710,22 +710,22 @@ ENGLISH_PRO_CARDS = [
 
 
 def seed_english_pro_data() -> None:
-    from .general_english_curriculum import GENERAL_ENGLISH_CURRICULUM
+    from .pro_pack import reset_menu_labels
+    from .zulayho_topics_pack import LEVEL_METADATA, seed_zulayho_topics_pack
 
-    curriculum_version = "zulayho_general_v2"
+    curriculum_version = "zulayho_100q_v3"
     with db_session() as conn:
         meta_row = conn.execute(
             "SELECT val FROM bot_meta WHERE key = 'curriculum_v'"
         ).fetchone()
         if not meta_row or meta_row["val"] != curriculum_version:
-            # Cleanly migrate bot categories & units to Zulayho Teaches English 6-level General English
+            # Cleanly migrate to 5-level CEFR Academy (30 Grammar + 30 Vocab x 100 Qs = 30,000)
             conn.execute("DELETE FROM bot_questions")
             conn.execute("DELETE FROM bot_units")
             conn.execute("DELETE FROM bot_categories")
             conn.execute("DELETE FROM tg_topic_stats")
             conn.execute("DELETE FROM tg_wrong_answers")
             conn.execute("DELETE FROM tg_inline_sessions")
-            # the packs were wiped with the units above, so let them be added again
             conn.execute("DELETE FROM bot_meta WHERE key LIKE 'pack:%'")
             conn.execute(
                 "INSERT OR REPLACE INTO bot_meta (key, val) VALUES ('curriculum_v', ?)",
@@ -734,44 +734,15 @@ def seed_english_pro_data() -> None:
 
         existing_cats = conn.execute("SELECT COUNT(*) FROM bot_categories").fetchone()[0]
         if existing_cats == 0:
-            for cat in GENERAL_ENGLISH_CURRICULUM:
-                cat_id = conn.execute(
+            for slug, title, description, sort_order in LEVEL_METADATA:
+                conn.execute(
                     """
                     INSERT INTO bot_categories (slug, title, description, sort_order)
                     VALUES (?, ?, ?, ?)
                     """,
-                    (cat["slug"], cat["title"], cat["description"], cat["sort_order"]),
-                ).lastrowid
+                    (slug, title, description, sort_order),
+                )
 
-                for unit in cat["units"]:
-                    unit_id = conn.execute(
-                        """
-                        INSERT INTO bot_units (category_id, unit_number, title, is_free, rule_uz)
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (
-                            cat_id,
-                            unit["unit_number"],
-                            unit["title"],
-                            int(unit.get("is_free", 1)),
-                            unit.get("rule_uz", ""),
-                        ),
-                    ).lastrowid
-
-                    for prompt, options, correct_index, explanation in unit["questions"]:
-                        conn.execute(
-                            """
-                            INSERT INTO bot_questions (unit_id, prompt, options_json, correct_index, explanation)
-                            VALUES (?, ?, ?, ?, ?)
-                            """,
-                            (unit_id, prompt, json.dumps(options, ensure_ascii=False), correct_index, explanation),
-                        )
-
-        from .pro_pack import apply_free_tier, reset_menu_labels, seed_pro_pack
-        from .zulayho_topics_pack import seed_zulayho_topics_pack
-
-        seed_pro_pack(conn)
-        apply_free_tier(conn)
         seed_zulayho_topics_pack(conn)
         reset_menu_labels(conn)
 

@@ -56,13 +56,14 @@ def test_shuffle_keeps_the_right_answer() -> None:
                 assert pro_pack.build_question(raw)[1] == options  # stable order
 
 
-def test_bank_has_325_questions_and_50_free() -> None:
+def test_bank_has_30000_questions_and_15_free_units() -> None:
     seed_bot_banks()  # running again must not duplicate anything
     with db.db_session() as conn:
         total = conn.execute("SELECT COUNT(*) FROM bot_questions").fetchone()[0]
-        assert total >= 300
-        assert total == 90 + len(pro_pack.all_pro_questions()) + 900
-        assert pro_pack.count_free_questions(conn) == 50
+        assert total == 30000
+        free_units = conn.execute("SELECT COUNT(*) FROM bot_units WHERE is_free = 1").fetchone()[0]
+        assert free_units == 15
+        assert pro_pack.count_free_questions(conn) == 1500
 
 
 def test_free_users_only_get_free_questions() -> None:

@@ -48,6 +48,7 @@ from ..bot.db import (
     search_english_cards,
     upsert_tg_user,
     GUEST_TG_ID,
+    award_bonus_xp,
 )
 from ..bot.pdf_gen import generate_study_pdf, generate_topic_certificate_pdf
 from ..bot.quiz_parser import parse_quiz_bytes, parse_quiz_from_text
@@ -75,6 +76,11 @@ class SrsReviewPayload(BaseModel):
 class CustomQuizTextPayload(BaseModel):
     title: str = Field(default="Mening quizim", max_length=80)
     raw_text: str = Field(..., min_length=5, max_length=80000)
+
+
+class BonusXpPayload(BaseModel):
+    amount: int = Field(default=25, ge=5, le=25)
+    milestone_key: str = Field(default="", max_length=72)
 
 
 def _verify_telegram_init_data(init_data: str, bot_token: str) -> dict[str, Any]:
@@ -509,3 +515,24 @@ def miniapp_download_certificate(
         cefr_label=cefr,
     )
     return FileResponse(path, media_type="application/pdf", filename=path.name)
+
+
+@router.post("/bonus-xp")
+def miniapp_award_bonus_xp(
+    payload: BonusXpPayload,
+    actor: dict[str, Any] = Depends(resolve_miniapp_actor),
+) -> dict[str, Any]:
+    tg_id = actor["tg_id"]
+    claim_key = payload.milestone_key.strip() or None
+    awarded, xp_gain, _total_xp = award_bonus_xp(
+        tg_id,
+        payload.amount,
+        claim_key=claim_key,
+        username=actor.get("username"),
+        first_name=actor.get("first_name"),
+    )
+    return {
+        "awarded": awarded,
+        "xp_gain": xp_gain,
+        "profile": _serialize_profile(tg_id),
+    }

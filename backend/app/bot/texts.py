@@ -121,7 +121,7 @@ _DEFS: list[TextDef] = [
         "vip_granted", "messages", "VIP ochilganda o‘quvchiga xabar",
         "👑 **Tabriklaymiz! Sizga VIP (Premium) obuna ochildi.**\n\n"
         "• 🤖 AI Ustoz cheklovsiz\n"
-        "• 🔓 Barcha 325+ savol va Premium darslar\n"
+        "• 🔓 Barcha 30 000+ savol va 300 ta Premium dars\n"
         "• 🎙 Talaffuz cheksiz\n"
         "• 🏆 Reytingda Top 50\n"
         "• ✨ Mini App'da oltin VIP dizayn\n\n"

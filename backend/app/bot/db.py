@@ -207,6 +207,9 @@ def init_bot_tables() -> None:
                 expires_at INTEGER NOT NULL,
                 used INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE INDEX IF NOT EXISTS idx_bot_units_cat ON bot_units(category_id, unit_number);
+            CREATE INDEX IF NOT EXISTS idx_bot_questions_unit ON bot_questions(unit_id);
             """
         )
         _ensure_column(conn, "bot_units", "rule_uz", "TEXT NOT NULL DEFAULT ''")
@@ -1287,3 +1290,46 @@ def set_user_vip(tg_id: int, unlocked: bool = True) -> bool:
             (1 if unlocked else 0, tg_id),
         )
         return res.rowcount > 0
+
+
+def award_bonus_xp(
+    tg_id: int,
+    amount: int = 25,
+    *,
+    claim_key: str | None = None,
+    username: str | None = None,
+    first_name: str | None = None,
+) -> tuple[bool, int, int]:
+    """Award capped milestone mini-game bonus XP (1..50).
+
+    When `claim_key` is provided, guards against duplicate claims via `bot_meta`.
+    Returns `(awarded, actual_xp_gain, total_xp)`.
+    """
+    safe_xp = max(1, min(50, int(amount)))
+    with db_session() as conn:
+        existing = conn.execute("SELECT xp FROM tg_users WHERE tg_id = ?", (tg_id,)).fetchone()
+        if not existing:
+            is_admin_user = 1 if tg_id in get_bot_settings().admin_chat_ids else 0
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO tg_users (tg_id, username, first_name, vip_unlocked, xp, streak_days, last_active_day)
+                VALUES (?, ?, ?, ?, 50, 1, ?)
+                """,
+                (tg_id, (username or "").strip().lstrip("@").lower(), (first_name or "Learner").strip()[:80], is_admin_user, _today_tashkent()),
+            )
+
+        if claim_key:
+            meta_key = f"gxp:{tg_id}:{claim_key[:72]}"
+            already = conn.execute("SELECT 1 FROM bot_meta WHERE key = ?", (meta_key,)).fetchone()
+            if already:
+                row = conn.execute("SELECT xp FROM tg_users WHERE tg_id = ?", (tg_id,)).fetchone()
+                return False, 0, int(row["xp"]) if row else 50
+            conn.execute("INSERT INTO bot_meta (key, val) VALUES (?, ?)", (meta_key, str(safe_xp)))
+
+        _touch_streak(conn, tg_id)
+        conn.execute(
+            "UPDATE tg_users SET xp = xp + ?, last_active_at = datetime('now') WHERE tg_id = ?",
+            (safe_xp, tg_id),
+        )
+        row = conn.execute("SELECT xp FROM tg_users WHERE tg_id = ?", (tg_id,)).fetchone()
+        return True, safe_xp, (int(row["xp"]) if row else safe_xp)

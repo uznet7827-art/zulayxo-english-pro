@@ -360,4 +360,13 @@ export const miniappApi = {
       `/api/miniapp/custom-quizzes/${quizId}`,
       { method: "DELETE" }
     ),
+  awardBonusXp: (amount: number, milestoneKey: string) =>
+    miniRequest<{
+      awarded: boolean;
+      xp_gain: number;
+      profile: MiniAppProfile;
+    }>("/api/miniapp/bonus-xp", {
+      method: "POST",
+      body: JSON.stringify({ amount, milestone_key: milestoneKey }),
+    }),
 };
